@@ -176,6 +176,7 @@ const centered: Template = {
     const html = `
       <div class="backdrop-word">${esc(content.headline ?? '')}</div>
       ${s.html}
+      <div class="scrim"></div>
       <div class="safe-area">
         <div class="stack" data-fit data-fit-origin="center center">
           ${brandRow(pickAsset(assets, ['logo']), content.eyebrow)}
@@ -197,6 +198,21 @@ const centered: Template = {
         z-index:5;text-transform:uppercase;}
       .subject{position:absolute;left:50%;bottom:0;transform:translateX(-50%);
         height:86%;width:30%;z-index:10;}
+      /* Scrim between subject and type.
+         This layout centres both the subject and the copy, so they compete for
+         the same pixels by construction. Where exactly a subject's face lands
+         depends on its aspect ratio — object-fit:contain renders the image
+         smaller than its box — so position tuning cannot be relied on. Darken
+         the band behind the type instead and legibility holds for any asset. */
+      /* Spans the full canvas, not just the safe band: the gradient needs room
+         to fall off. Clipped to the band it terminates mid-ramp and leaves a
+         hard horizontal edge across the banner. The safe band is already
+         vertically centred, so a 50% 50% origin sits exactly on the type. */
+      .scrim{position:absolute;inset:0;z-index:15;pointer-events:none;
+        background:radial-gradient(ellipse 42% 24% at 50% 50%,
+          ${withAlpha(palette.base, 0.86)} 0%,
+          ${withAlpha(palette.base, 0.60)} 48%,
+          transparent 82%);}
       .safe-area{display:flex;flex-direction:column;justify-content:center;
         align-items:center;z-index:20;}
       .stack{display:flex;flex-direction:column;align-items:center;
