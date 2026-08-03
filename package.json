@@ -1,0 +1,35 @@
+{
+  "name": "youtube-banner-design-system",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Premium YouTube banner design system — config-driven, asset-aware, pixel-exact 2560x1440 rendering.",
+  "type": "module",
+  "bin": {
+    "ybds": "./dist/cli.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "dev": "tsc -p tsconfig.json --watch",
+    "ybds": "node --enable-source-maps dist/cli.js",
+    "fonts": "node --enable-source-maps dist/scripts/fetch-fonts.js",
+    "postinstall": "playwright install chromium",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "commander": "^12.1.0",
+    "playwright": "^1.49.1",
+    "sharp": "^0.33.5",
+    "yaml": "^2.6.1",
+    "zod": "^3.24.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "typescript": "^5.7.2"
+  },
+  "optionalDependencies": {
+    "@imgly/background-removal-node": "^1.4.5"
+  }
+}

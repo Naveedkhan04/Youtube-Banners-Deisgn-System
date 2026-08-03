@@ -1,0 +1,83 @@
+# Renders every template against the same assets, so you can compare layouts
+# before committing to one. Run:
+#   npm run ybds -- build examples/showcase.yaml --qa
+
+outDir: ../out/showcase
+
+defaults:
+  fonts:
+    display: Clash Display
+    body: Satoshi
+  assets:
+    - path: ./uploads/subject.jpg
+      role: person
+    - path: ./uploads/logo.png
+      role: logo
+  export:
+    format: jpg
+    quality: 92
+
+banners:
+  - name: 01-spotlight
+    template: spotlight
+    palette: midnight
+    content:
+      eyebrow: NEW EPISODE EVERY FRIDAY
+      headline: BUILD BETTER
+      subheadline: Design systems, shipped weekly.
+      cta: Subscribe
+      meta:
+        - youtube.com/@studio
+
+  - name: 02-centered
+    template: centered
+    palette: ember
+    content:
+      eyebrow: Season Three
+      headline: THE MAKERS
+      subheadline: Conversations with people who ship.
+      meta:
+        - New Fridays
+        - 9AM PT
+
+  - name: 03-split
+    template: split
+    palette: royal
+    content:
+      eyebrow: Masterclass
+      headline: Design that converts
+      subheadline: A practical series on interface craft, typography and motion.
+      cta: Watch now
+      meta:
+        - 12 episodes
+
+  - name: 04-showcase
+    template: showcase
+    palette: aurora
+    content:
+      eyebrow: Hands-on review
+      headline: THE 2026 KIT
+      subheadline: Everything on my desk, tested for six months.
+      cta: Full review
+      meta:
+        - 4K HDR
+        - 60 FPS
+        - Field tested
+
+  - name: 05-editorial
+    template: editorial
+    palette: editorial
+    fonts:
+      display: Boska
+      body: General Sans
+    effects:
+      - name: grain
+        intensity: 0.35
+      - name: vignette
+        intensity: 0.25
+    content:
+      eyebrow: Volume One
+      headline: The Quiet Craft
+      subheadline: Long-form essays on making things carefully.
+      meta:
+        - Monthly

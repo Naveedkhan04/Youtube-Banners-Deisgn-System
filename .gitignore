@@ -1,0 +1,11 @@
+node_modules/
+dist/
+out/
+.cache/
+.env
+.env.local
+assets/fonts/*/
+!assets/fonts/.gitkeep
+*.log
+.DS_Store
+Thumbs.db
