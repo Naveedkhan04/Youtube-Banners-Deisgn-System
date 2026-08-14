@@ -9,3 +9,5 @@ assets/fonts/*/
 *.log
 .DS_Store
 Thumbs.db
+.tmp_inspect/
+studio-requests/

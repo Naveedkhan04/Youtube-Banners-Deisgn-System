@@ -13,7 +13,9 @@
     "ybds": "node --enable-source-maps dist/cli.js",
     "fonts": "node --enable-source-maps dist/scripts/fetch-fonts.js",
     "postinstall": "playwright install chromium",
-    "typecheck": "tsc -p tsconfig.json --noEmit"
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "preview:rio": "npx --yes serve out/rio -p 8000",
+    "studio": "node --enable-source-maps dist/studio/server.js"
   },
   "engines": {
     "node": ">=20"

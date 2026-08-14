@@ -130,6 +130,14 @@ export const PALETTES: Record<string, Palette> = {
     ink: '#111111',
     inkMuted: 'rgba(17,17,17,0.60)',
   },
+  circuit: {
+    base: '#F4F5FC',
+    surface: '#E6E8FA',
+    accent: '#5B4BFF',
+    accentAlt: '#8B3BFF',
+    ink: '#10132B',
+    inkMuted: 'rgba(16,19,43,0.62)',
+  },
 } as const;
 
 export type PaletteName = keyof typeof PALETTES;

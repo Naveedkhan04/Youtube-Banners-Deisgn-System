@@ -49,12 +49,17 @@ program
         return;
       }
 
-      const { missing } = await fontStatus();
-      if (missing.length > 0) {
-        console.log(
-          `\nfonts: ${missing.length} of ${FONT_REGISTRY.length} families missing ` +
-            `(${missing.join(', ')})\n        run \`npm run fonts\` for the intended typography.\n`
-        );
+      const needsLocalFonts = selected.some(
+        (banner) => banner.ai.backend === 'none' || banner.ai.mode === 'plate'
+      );
+      if (needsLocalFonts) {
+        const { missing } = await fontStatus();
+        if (missing.length > 0) {
+          console.log(
+            `\nfonts: ${missing.length} of ${FONT_REGISTRY.length} families missing ` +
+              `(${missing.join(', ')})\n        run \`npm run fonts\` for the intended typography.\n`
+          );
+        }
       }
 
       console.log(`Rendering ${selected.length} banner(s) at ${CANVAS.width}x${CANVAS.height}\n`);
@@ -65,7 +70,11 @@ program
           banner.qa.overlay = true;
           banner.qa.crops = true;
         }
-        process.stdout.write(`  ${banner.name} (${banner.template}) ... `);
+        const how =
+          banner.ai.backend !== 'none' && banner.ai.mode === 'full'
+            ? 'GPT Image 2 single complete raster'
+            : banner.template;
+        process.stdout.write(`  ${banner.name} (${how}) ... `);
         try {
           const result = await buildBanner(banner, targetDir);
           const mb = (result.export.bytes / 1e6).toFixed(2);
@@ -104,6 +113,10 @@ program
 
 const STARTER = `# YouTube Banner Design System — starter config
 # Render with:  npm run ybds -- build banner.yaml --qa
+#
+# Out of the box this runs in ai.mode: full — built-in GPT Image 2 creates one
+# complete raster containing artwork, layout and typography. No API key and no
+# local text layer. Set ai.mode: plate to use the local templates below.
 
 name: my-channel-banner
 template: spotlight        # spotlight | centered | split | showcase | editorial
@@ -141,14 +154,18 @@ effects:
   - name: grade
     intensity: 0.5
 
-# Optional AI background plate. Leave as "none" for a fully local render.
+# AI. backend: none gives a fully local render.
 ai:
-  backend: none            # none | gemini | openai
+  backend: headless        # headless = logged-in Codex CLI; none = local only
+  mode: full               # full = GPT Image 2 paints the complete banner
+  quality: high
+  cache: true
+  repair: 2                # GPT Image 2 inspection/edit rounds for text or crop defects
   # prompt: Cinematic dark studio with volumetric haze
 
 export:
   format: jpg
-  quality: 92
+  quality: 98
 
 qa:
   overlay: true
@@ -206,7 +223,7 @@ program
 
 program
   .command('doctor')
-  .description('Check fonts, cutout backend, AI keys and canvas geometry')
+  .description('Check fonts, headless image generation and canvas geometry')
   .action(async () => {
     console.log('\nCanvas');
     console.log(`  upload      ${CANVAS.width}x${CANVAS.height}`);
@@ -242,13 +259,20 @@ program
     }
     console.log(`  ${cutout}`);
 
-    console.log('\nAI backends');
-    console.log(
-      `  gemini  ${process.env.GOOGLE_API_KEY || process.env.GEMINI_API_KEY ? 'key present' : 'no key (GOOGLE_API_KEY)'}`
-    );
-    console.log(
-      `  openai  ${process.env.OPENAI_API_KEY ? 'key present' : 'no key (OPENAI_API_KEY)'}`
-    );
+    console.log('\nHeadless GPT generation');
+    {
+      const { resolveCodex } = await import('./ai/backend.js');
+      const codex = resolveCodex();
+      console.log(
+        `  codex   ${codex ? 'CLI found — calls built-in GPT Image 2; no API key' : 'CLI not on PATH'}`
+      );
+      console.log(
+        `  image   gpt-image-2 (built-in image-generation tool)`
+      );
+      console.log(
+        `  agent   ${process.env.YBDS_HEADLESS_AGENT_MODEL ?? 'gpt-5.6-sol'} (internal tool orchestrator)`
+      );
+    }
 
     console.log('\nRenderer');
     try {

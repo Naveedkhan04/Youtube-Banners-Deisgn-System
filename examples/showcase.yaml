@@ -15,7 +15,14 @@ defaults:
       role: logo
   export:
     format: jpg
-    quality: 92
+    quality: 96
+  ai:
+    backend: headless
+    # This file is the template gallery: GPT paints the plates, the local
+    # templates typeset. See examples/gpt-full.yaml for GPT-designed banners.
+    mode: plate
+    quality: high
+    cache: true
 
 banners:
   - name: 01-spotlight

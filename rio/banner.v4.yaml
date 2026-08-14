@@ -1,0 +1,91 @@
+# RIO — channel banner, v4 (QA loop round 4, final gate candidate).
+# Render:  npm run ybds -- build rio/banner.v4.yaml --qa
+#
+# Content-only brief (unchanged from client pack):
+#   Headline: XANARIO only. No invented pack lines. Subject: Rio centered,
+#   white suit, silver tie — 01/02 honour it; 03/04 are spotlight alternates.
+#
+# v4 = v3 asset (elliptically feathered pre-cut) + round-3 Opus fixes:
+#   - centered: type lockup dropped to the collar (template change) and plate
+#     intensities lifted out of the inert zone (aurora/bloom up, vignette down)
+#   - spotlight: hero-sized subject (740px, hairline 25px under the strip top,
+#     torso bleeding off the strip bottom — template + canvas change)
+#   - mono: gradient wordmark tail clamped to hold WCAG AA 3:1 (code change)
+
+outDir: ../out/rio-v4
+
+defaults:
+  fonts:
+    display: Clash Display
+    body: Satoshi
+  assets:
+    - path: ./uploads/rio-cut-feather.png
+      role: person
+      cutout: false        # pre-cut + feathered; the pipeline must not re-mat it
+  ai:
+    backend: headless
+    quality: high
+    cache: true
+    prompt: >
+      Rio centered in frame. White suit, silver tie.
+      Soft eyes, natural skin. Premium portrait lighting.
+      No text, no logos, no watermarks in the plate.
+  export:
+    format: jpg
+    quality: 96
+  qa:
+    overlay: true
+    crops: true
+
+banners:
+  # Option A — Universe. Client brief: subject centered.
+  - name: 01-universe
+    template: centered
+    palette: midnight
+    effects:
+      - {name: aurora, intensity: 0.65}
+      - {name: bloom, intensity: 0.3}
+      - {name: grain, intensity: 0.12}
+      - {name: vignette, intensity: 0.22}
+      - {name: grade, intensity: 0.65}
+    content:
+      headline: XANARIO
+
+  # Option B — Founder. Client brief: subject centered, monochrome register.
+  - name: 02-founder
+    template: centered
+    palette: mono
+    effects:
+      - {name: aurora, intensity: 0.55}
+      - {name: bloom, intensity: 0.12}
+      - {name: grain, intensity: 0.55}
+      - {name: vignette, intensity: 0.15}
+      - {name: grade, intensity: 0.72}
+    content:
+      headline: XANARIO
+
+  # Alternate A — Universe in spotlight (hero subject, face clear of type).
+  - name: 03-universe-spotlight
+    template: spotlight
+    palette: midnight
+    effects:
+      - {name: aurora, intensity: 0.75}
+      - {name: bloom, intensity: 0.55}
+      - {name: grain, intensity: 0.35}
+      - {name: vignette, intensity: 0.35}
+      - {name: grade, intensity: 0.65}
+    content:
+      headline: XANARIO
+
+  # Alternate B — Founder in spotlight.
+  - name: 04-founder-spotlight
+    template: spotlight
+    palette: mono
+    effects:
+      - {name: aurora, intensity: 0.35}
+      - {name: bloom, intensity: 0.45}
+      - {name: grain, intensity: 0.55}
+      - {name: vignette, intensity: 0.3}
+      - {name: grade, intensity: 0.4}
+    content:
+      headline: XANARIO

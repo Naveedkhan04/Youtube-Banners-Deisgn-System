@@ -3,16 +3,18 @@
  *
  * Chromium is the renderer because nothing else gives this quality of type
  * layout for free: real kerning, ligatures, optical sizing, backdrop-filter,
- * blend modes and filters — all at 2560x1440 with no scaling artefacts.
+ * blend modes and filters. It renders at 2x and downsamples once for cleaner
+ * glyph coverage and compositing edges at the 2560x1440 delivery size.
  *
  * The browser is launched once and reused, because launch cost dominates a
  * batch of banners.
  */
 
 import { chromium, type Browser, type Page } from 'playwright';
-import { CANVAS, geometryCssVars } from './canvas.js';
+import sharp from 'sharp';
+import { CANVAS, CONTENT_BOX, TEXT_SAFE, geometryCssVars } from './canvas.js';
 import { tokenCssVars, type Palette } from './tokens.js';
-import { loadFontCss, fontStack } from './fonts.js';
+import { JP_FALLBACK_STACK, loadFontCss, fontStack } from './fonts.js';
 import {
   composeEffects,
   glassPanelCss,
@@ -22,6 +24,7 @@ import {
 } from './effects.js';
 
 let browserPromise: Promise<Browser> | null = null;
+const RENDER_SCALE = 2;
 
 async function getBrowser(): Promise<Browser> {
   if (!browserPromise) {
@@ -89,6 +92,7 @@ export async function buildDocument(input: DocumentInput): Promise<string> {
     ...tokenCssVars(input.palette),
     '--font-display': fontStack(input.fonts.display),
     '--font-body': fontStack(input.fonts.body),
+    '--font-jp': `${JP_FALLBACK_STACK}, ${fontStack(input.fonts.body)}`,
     ...(input.extraVars ?? {}),
   };
 
@@ -171,7 +175,7 @@ const LIFT_OVERLAYS = `
 /**
  * Shrink any [data-fit] block until it fits its safe-area parent.
  *
- * The text-safe box is 1546x423 — barely 343px of usable height once padding
+ * The text-safe box is 1544x423 — barely 343px of usable height once padding
  * is removed. A two-line headline at the default display size already fills
  * that, so a long headline WILL overflow and get cropped on mobile. Rather
  * than force every caller to hand-tune font sizes per banner, measure the real
@@ -204,6 +208,22 @@ const FIT_CONTENT = `
     el.style.transform = 'scale(' + scale.toFixed(4) + ')';
     el.dataset.fitApplied = scale.toFixed(4);
   }
+
+  /* [data-fit-self]: a nowrap line inside a fixed-width column. The column's
+     rect never grows when its text overflows, so the safe-area fit above
+     cannot see the problem — scale the line against its own parent instead. */
+  for (const el of document.querySelectorAll('[data-fit-self]')) {
+    const parent = el.parentElement;
+    if (!parent) continue;
+    el.style.transform = '';
+    const budget = parent.clientWidth;
+    const natural = el.scrollWidth;
+    if (natural <= budget) continue;
+    const scale = Math.max(MIN_SCALE, budget / natural);
+    el.style.transformOrigin = 'left center';
+    el.style.transform = 'scale(' + scale.toFixed(4) + ')';
+    el.dataset.fitApplied = scale.toFixed(4);
+  }
 })();
 `;
 
@@ -212,14 +232,112 @@ export interface RasterizeOptions {
   transparent?: boolean;
 }
 
-export async function rasterize(
+export interface LayoutIssue {
+  role: 'content' | 'subject';
+  message: string;
+}
+
+export interface LayoutReport {
+  ok: boolean;
+  note: string;
+  issues: LayoutIssue[];
+}
+
+export interface RasterizeResult {
+  png: Buffer;
+  layout: LayoutReport;
+}
+
+const INSPECT_SAFE_LAYOUT = `
+(() => {
+  const safe = ${JSON.stringify(TEXT_SAFE)};
+  const content = ${JSON.stringify(CONTENT_BOX)};
+  const issues = [];
+  const tolerance = 1.5;
+  const rectOf = (el) => {
+    const r = el.getBoundingClientRect();
+    return { x: r.left, y: r.top, width: r.width, height: r.height };
+  };
+  const contains = (outer, inner) =>
+    inner.x >= outer.x - tolerance &&
+    inner.y >= outer.y - tolerance &&
+    inner.x + inner.width <= outer.x + outer.width + tolerance &&
+    inner.y + inner.height <= outer.y + outer.height + tolerance;
+  const visibleFraction = (outer, inner) => {
+    const x1 = Math.max(outer.x, inner.x);
+    const y1 = Math.max(outer.y, inner.y);
+    const x2 = Math.min(outer.x + outer.width, inner.x + inner.width);
+    const y2 = Math.min(outer.y + outer.height, inner.y + inner.height);
+    const area = inner.width * inner.height;
+    return area <= 0 ? 0 : Math.max(0, x2 - x1) * Math.max(0, y2 - y1) / area;
+  };
+
+  for (const el of document.querySelectorAll('[data-safe="content"]')) {
+    const rect = rectOf(el);
+    if (!contains(content, rect)) {
+      issues.push({
+        role: 'content',
+        message: 'critical copy/logo exceeds the padded ' + content.width + 'x' + content.height + ' content box',
+      });
+    }
+    const applied = Number(el.getAttribute('data-fit-applied') || '1');
+    if (applied < 0.58) {
+      issues.push({
+        role: 'content',
+        message: 'copy only fits at ' + Math.round(applied * 100) + '% scale; shorten the headline or supporting copy',
+      });
+    }
+  }
+
+  for (const el of document.querySelectorAll('[data-safe="subject"]')) {
+    const rect = rectOf(el);
+    const visible = visibleFraction(safe, rect);
+    const minimum = Number(el.getAttribute('data-safe-min-visible') || '0.98');
+    if (visible + 0.001 < minimum) {
+      issues.push({
+        role: 'subject',
+        message: 'only ' + Math.round(visible * 100) + '% of the primary subject survives the mobile crop (minimum ' + Math.round(minimum * 100) + '%)',
+      });
+    }
+    if (el.getAttribute('data-safe-overlap') !== 'allow') {
+      const subjectRect = rect;
+      for (const contentEl of document.querySelectorAll('[data-safe="content"]')) {
+        const contentRect = rectOf(contentEl);
+        const x1 = Math.max(subjectRect.x, contentRect.x);
+        const y1 = Math.max(subjectRect.y, contentRect.y);
+        const x2 = Math.min(subjectRect.x + subjectRect.width, contentRect.x + contentRect.width);
+        const y2 = Math.min(subjectRect.y + subjectRect.height, contentRect.y + contentRect.height);
+        const overlap = Math.max(0, x2 - x1) * Math.max(0, y2 - y1);
+        const smaller = Math.min(
+          subjectRect.width * subjectRect.height,
+          contentRect.width * contentRect.height
+        );
+        if (smaller > 0 && overlap / smaller > 0.08) {
+          issues.push({
+            role: 'subject',
+            message: 'primary subject overlaps critical copy; choose a shorter headline or a different template',
+          });
+          break;
+        }
+      }
+    }
+  }
+  return issues;
+})();
+`;
+
+/** Render and prove safe placement from the actual, font-resolved DOM. */
+export async function rasterizeWithReport(
   html: string,
   options: RasterizeOptions = {}
-): Promise<Buffer> {
+): Promise<RasterizeResult> {
   const browser = await getBrowser();
   const context = await browser.newContext({
     viewport: { width: CANVAS.width, height: CANVAS.height },
-    deviceScaleFactor: 1,
+    // Render glyphs and compositing at 2x, then downsample once. This gives
+    // text, diagonal edges and thin rules much cleaner coverage than a direct
+    // 1x screenshot while retaining YouTube's exact output dimensions.
+    deviceScaleFactor: RENDER_SCALE,
     colorScheme: 'dark',
     reducedMotion: 'reduce',
   });
@@ -229,27 +347,46 @@ export async function rasterize(
     page = await context.newPage();
     await page.setContent(html, { waitUntil: 'load' });
     await page.evaluate(LIFT_OVERLAYS);
-
-    // Fonts are inlined, so this resolves immediately — but it is the only
-    // reliable signal that layout used the real faces and not a fallback.
     await page.evaluate(() => document.fonts.ready);
-
-    // Must run after fonts.ready: measuring against a fallback face gives the
-    // wrong natural height and the fit would be computed off the wrong metrics.
     await page.evaluate(FIT_CONTENT);
 
-    // Let blur/backdrop-filter compositing settle before capture.
+    const issues = (await page.evaluate(INSPECT_SAFE_LAYOUT)) as LayoutIssue[];
     await page.waitForTimeout(150);
-
-    return await page.screenshot({
+    const supersampled = await page.screenshot({
       type: 'png',
       omitBackground: options.transparent ?? false,
+      scale: 'device',
       clip: { x: 0, y: 0, width: CANVAS.width, height: CANVAS.height },
     });
+    const png = await sharp(supersampled)
+      .resize(CANVAS.width, CANVAS.height, {
+        fit: 'fill',
+        kernel: sharp.kernel.lanczos3,
+      })
+      .png({ compressionLevel: 9, palette: false })
+      .toBuffer();
+    const ok = issues.length === 0;
+    return {
+      png,
+      layout: {
+        ok,
+        note: ok
+          ? `critical content is inside the ${TEXT_SAFE.width}x${TEXT_SAFE.height} mobile-safe area`
+          : issues.map((issue) => issue.message).join('; '),
+        issues,
+      },
+    };
   } finally {
     await page?.close().catch(() => {});
     await context.close().catch(() => {});
   }
+}
+
+export async function rasterize(
+  html: string,
+  options: RasterizeOptions = {}
+): Promise<Buffer> {
+  return (await rasterizeWithReport(html, options)).png;
 }
 
 /** Escape user-supplied text before it enters the template HTML. */

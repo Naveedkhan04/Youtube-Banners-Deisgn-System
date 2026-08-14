@@ -19,6 +19,8 @@ export interface AssetInput {
   role: AssetRole;
   /** Remove the background. Defaults to true for person/product/object. */
   cutout?: boolean;
+  /** Percentage point retained when a full-bleed background uses cover crop. */
+  focalPoint?: { x: number; y: number };
 }
 
 export interface ProcessedAsset {
@@ -34,6 +36,7 @@ export interface ProcessedAsset {
   colors: string[];
   /** Mean luminance 0..1, used to decide light vs. dark treatment. */
   luminance: number;
+  focalPoint?: { x: number; y: number };
 }
 
 const DEFAULT_CUTOUT_ROLES: AssetRole[] = ['person', 'product', 'object'];
@@ -45,9 +48,9 @@ function toDataUri(buf: Buffer, mime: string): string {
 /**
  * Background removal.
  *
- * Tries the optional local ONNX model first, then a `rembg` CLI if the user has
- * one. Returns null when neither is available — callers degrade to the original
- * image rather than failing the render.
+ * The optional local ONNX model runs first, followed by a `rembg` CLI if the
+ * user has one. Returns null when neither is available; callers keep the
+ * original image rather than failing the render.
  */
 async function removeBackground(input: Buffer): Promise<Buffer | null> {
   // 1. @imgly/background-removal-node — optional dependency, runs locally.
@@ -199,6 +202,7 @@ export async function processAsset(input: AssetInput): Promise<ProcessedAsset> {
     cutoutApplied,
     colors,
     luminance,
+    focalPoint: input.focalPoint,
   };
 }
 

@@ -23,6 +23,13 @@ export const AssetSchema = z.object({
   path: z.string().min(1, 'asset.path cannot be empty'),
   role: AssetRoleSchema,
   cutout: z.boolean().optional(),
+  /** Percentage point that must remain centred when a background is cropped. */
+  focalPoint: z
+    .object({
+      x: z.number().min(0).max(100).default(50),
+      y: z.number().min(0).max(100).default(50),
+    })
+    .optional(),
 });
 
 export const EffectSchema = z.object({
@@ -45,6 +52,20 @@ export const EffectInputSchema = z.union([
   EffectSchema,
 ]).pipe(EffectSchema);
 
+/** A stat block: huge numeral, small unit, caption. YAML may hand us a bare number. */
+export const StatSchema = z.object({
+  value: z.union([z.string(), z.number()]).transform((v) => String(v)),
+  unit: z.string().optional(),
+  caption: z.string().optional(),
+});
+
+/** The bottom statement. `highlight` is a substring of `main` to mark. */
+export const MissionSchema = z.object({
+  main: z.string().min(1, 'mission.main cannot be empty'),
+  highlight: z.string().optional(),
+  sub: z.string().optional(),
+});
+
 export const PaletteOverrideSchema = z.object({
   base: z.string(),
   surface: z.string(),
@@ -61,11 +82,22 @@ export const ContentSchema = z.object({
   cta: z.string().optional(),
   /** Small supporting lines, e.g. a schedule or handle. */
   meta: z.array(z.string()).optional(),
+  /** Role line rendered directly under the wordmark. */
+  role: z.string().optional(),
+  /** Credential pills, stacked in order. 3 is the tuned count. */
+  chips: z.array(z.string()).optional(),
+  /** Stat grid; `profile` lays the first 4 out as 2x2. */
+  stats: z.array(StatSchema).max(4).optional(),
+  /** One extra pill under the stat grid. */
+  secondaryChip: z.string().optional(),
+  /** Career beats, joined with the ▶ separator in a full-width row. */
+  timeline: z.array(z.string()).optional(),
+  mission: MissionSchema.optional(),
 });
 
 export const ExportSchema = z.object({
   format: z.enum(['jpg', 'png']).default('jpg'),
-  quality: z.number().min(1).max(100).default(92),
+  quality: z.number().min(1).max(100).default(98),
   /** YouTube's hard cap. Lower it if you want a smaller upload. */
   maxBytes: z.number().int().positive().default(6 * 1024 * 1024),
 });
@@ -76,11 +108,30 @@ export const FontsSchema = z.object({
 });
 
 export const AiSchema = z.object({
-  /** Which backend generates the background plate, if any. */
-  backend: z.enum(['none', 'gemini', 'openai']).default('none'),
+  /** Headless Codex + its built-in image tool, or a fully local render. */
+  backend: z.enum(['none', 'headless']).default('headless'),
+  /**
+   * `full`  — GPT designs the whole banner: artwork, copy, layout and type.
+   *           The template, palette and effect stack are advisory only.
+   * `plate` — GPT paints the background; a local template sets the type.
+   */
+  mode: z.enum(['full', 'layered', 'plate']).default('full'),
+  /**
+   * Creative direction, kept verbatim. When omitted, the prompt engine
+   * composes the full brief from the template, palette and the banner's copy.
+   */
   prompt: z.string().optional(),
-  /** Reuse a cached generation instead of re-billing an API call. */
+  /** Production tier communicated to the headless image-generation agent. */
+  quality: z.enum(['low', 'medium', 'high', 'auto']).default('high'),
+  /** Reuse an identical generated design instead of starting another job. */
   cache: z.boolean().default(true),
+  /**
+   * Force one composition archetype instead of letting the brief pick.
+   * Keys live in src/ai/layouts.ts; omit it for varied designs.
+   */
+  layout: z.string().optional(),
+  /** GPT Image 2 inspection/edit rounds for copy or safe-area defects. */
+  repair: z.number().int().min(0).max(3).default(2),
 });
 
 export const QaSchema = z.object({

@@ -197,11 +197,19 @@ export const FALLBACK_STACK =
 export const SERIF_FALLBACK_STACK =
   "'Georgia', 'Times New Roman', Times, serif";
 
+/** JP faces are never bundled — fall through to the OS. Heavy-capable faces first. */
+export const JP_FALLBACK_STACK =
+  "'Yu Gothic UI','Yu Gothic','Meiryo','Noto Sans JP','Hiragino Sans','MS PGothic'";
+export const JP_SERIF_FALLBACK_STACK =
+  "'Yu Mincho','Hiragino Mincho ProN','Noto Serif JP','MS PMincho'";
+
 /** Quote a family and append the right fallback category. */
 export function fontStack(family: string): string {
   const spec = FONT_REGISTRY.find(
     (f) => f.family.toLowerCase() === family.toLowerCase()
   );
   const isSerif = spec ? /serif|boska/i.test(spec.slug + spec.family) : false;
-  return `'${family}', ${isSerif ? SERIF_FALLBACK_STACK : FALLBACK_STACK}`;
+  const jp = isSerif ? JP_SERIF_FALLBACK_STACK : JP_FALLBACK_STACK;
+  const latin = isSerif ? SERIF_FALLBACK_STACK : FALLBACK_STACK;
+  return `'${family}', ${jp}, ${latin}`;
 }

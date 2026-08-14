@@ -3,7 +3,7 @@
  *
  * YouTube uploads one 2560x1440 image and then crops it differently per device.
  * Everything is cropped from the CENTER, so the only region guaranteed to be
- * visible everywhere is the 1546x423 "text safe" box in the middle.
+ * visible everywhere is the centred text/logo safe box in the middle.
  *
  * Source of truth for these numbers is YouTube's own channel-art guidance;
  * they have been stable for years. Treat them as constants, not tunables.
@@ -19,6 +19,24 @@ export interface Rect {
 /** The full upload canvas. Always render at exactly this size. */
 export const CANVAS = { width: 2560, height: 1440 } as const;
 
+/**
+ * YouTube publishes the safe area at its minimum 2048x1152 upload size:
+ * 1235x338. Scale that guidance to the recommended 2560x1440 canvas and round
+ * to the nearest whole pixel for deterministic browser geometry.
+ *
+ * https://support.google.com/youtube/answer/10456525
+ */
+export const OFFICIAL_MINIMUM = {
+  upload: { width: 2048, height: 1152 },
+  textSafe: { width: 1235, height: 338 },
+} as const;
+
+const RECOMMENDED_SCALE = CANVAS.width / OFFICIAL_MINIMUM.upload.width;
+const OFFICIAL_TEXT_SAFE = {
+  width: Math.round(OFFICIAL_MINIMUM.textSafe.width * RECOMMENDED_SCALE),
+  height: Math.round(OFFICIAL_MINIMUM.textSafe.height * RECOMMENDED_SCALE),
+} as const;
+
 /** YouTube rejects channel art above 6 MB. */
 export const MAX_FILE_BYTES = 6 * 1024 * 1024;
 
@@ -31,8 +49,8 @@ export const CROPS = {
   tv: { width: 2560, height: 1440 },
   desktopMax: { width: 2560, height: 423 },
   tablet: { width: 1855, height: 423 },
-  /** Mobile == the text-safe area. The smallest crop; design here first. */
-  mobile: { width: 1546, height: 423 },
+  /** Mobile == the text/logo-safe area. The smallest crop; design here first. */
+  mobile: OFFICIAL_TEXT_SAFE,
 } as const;
 
 export type Surface = keyof typeof CROPS;
@@ -121,6 +139,18 @@ export function geometryCssVars(): Record<string, string> {
     '--content-y': `${CONTENT_BOX.y}px`,
     '--content-w': `${CONTENT_BOX.width}px`,
     '--content-h': `${CONTENT_BOX.height}px`,
+    '--safe-center-x': `${TEXT_SAFE.x + TEXT_SAFE.width / 2}px`,
+    '--safe-center-y': `${TEXT_SAFE.y + TEXT_SAFE.height / 2}px`,
+    '--subject-safe-w': `${Math.round(TEXT_SAFE.width * 0.34)}px`,
+    '--subject-safe-h': `${TEXT_SAFE.height}px`,
+    /* Hero subject: taller than the safe strip, hairline pinned just below the
+       strip top, body deliberately bleeding off the strip bottom. Only valid
+       for subjects whose lower edge dissolves (feathered cutouts) — a hard
+       photo boundary would surface on the TV crop. */
+    '--subject-hero-w': `${Math.round(TEXT_SAFE.width * 0.42)}px`,
+    '--subject-hero-h': `${Math.round(TEXT_SAFE.height * 1.75)}px`,
+    '--subject-hero-top': `${TEXT_SAFE.y + 25}px`,
+    '--subject-safe-short-h': `${Math.round(TEXT_SAFE.height * 0.92)}px`,
     '--tablet-x': `${SAFE_ZONES.tablet.x}px`,
     '--tablet-w': `${SAFE_ZONES.tablet.width}px`,
     '--desktop-y': `${SAFE_ZONES.desktopMax.y}px`,

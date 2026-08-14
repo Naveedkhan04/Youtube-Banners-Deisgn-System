@@ -1,0 +1,37 @@
+# Everything by GPT, headlessly, with no API key.
+#
+# A headless Codex job calls built-in GPT Image 2, which paints the artwork,
+# layout and typography into one complete 4K raster. Nothing local is layered
+# on top; the build only resizes and encodes the finished image for YouTube.
+
+name: gpt-full
+palette: midnight
+
+fonts:
+  display: Clash Display
+  body: Satoshi
+
+content:
+  eyebrow: AI時代のものづくり
+  headline: ひらめきを、すぐ形に。
+  subheadline: AIエージェントと学ぶ、実践的なソフトウェア開発。
+  cta: 毎週金曜更新
+
+ai:
+  backend: headless
+  mode: full
+  quality: high
+  cache: true
+  repair: 2
+  prompt: >
+    A channel about building software with AI agents. Deep indigo night, a
+    single cold light source, volumetric haze, one bold geometric idea.
+    Confident and quiet — no badge clutter, no stock-template framing.
+
+export:
+  format: jpg
+  quality: 98
+
+qa:
+  overlay: true
+  crops: true

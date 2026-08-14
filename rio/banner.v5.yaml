@@ -1,0 +1,52 @@
+# RIO — rich profile banner, v5.
+#   npm run ybds -- build rio/banner.v5.yaml --qa
+# Copy is LOCKED client content (rio/content-pack.md). Render verbatim.
+name: 05-profile-circuit
+template: profile
+palette: circuit
+
+fonts: {display: Clash Display, body: Satoshi}
+
+assets:
+  - path: ./uploads/rio-cut-feather.png
+    role: person
+    cutout: false        # pre-cut + elliptically feathered; never re-mat it
+
+# Light-ground intensities. Vignette and grain read completely differently on
+# near-white: the vignette becomes visible dirt long before it becomes depth,
+# and overlay-blended grain is a near no-op until it switches to multiply.
+effects:
+  - {name: aurora,   intensity: 0.15}
+  - {name: bloom,    intensity: 0.35}
+  - {name: grain,    intensity: 0.28}
+  - {name: vignette, intensity: 0.18}
+  - {name: grade,    intensity: 0.30}
+
+content:
+  headline: XANARIO
+  role: / AI × Startup Founder
+  chips:
+    - AIで好きなことを仕事に
+    - 8ヵ国12社の起業家
+    - 元メジャーアーティスト
+  stats:
+    - {value: "12",  unit: 社,     caption: 0→1でつくった会社}
+    - {value: "8",   unit: ヵ国,   caption: 拠点}
+    - {value: "300", unit: 億円超, caption: グループ時価総額}
+    - {value: "220", unit: 都市,   caption: 世界ツアー実績}
+  secondaryChip: AIと組んで一人で回す / AIMY
+  timeline:
+    - メジャーデビュー
+    - 世界220都市ツアー
+    - 好きなことで生きるを掴む
+    - でも続く事業にならなかった
+    - IT起業
+    - 8ヵ国12社
+  mission:
+    main: 「好きなことでは食べていけない」を終わらせる
+    highlight: 好きなこと
+    sub: 人の可能性を解放する
+
+ai: {backend: none}   # a generated plate would fight the light ground and the decor
+export: {format: jpg, quality: 96}
+qa: {overlay: true, crops: true}

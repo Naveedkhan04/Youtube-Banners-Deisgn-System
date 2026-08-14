@@ -102,7 +102,12 @@ function guidesSvg(): Buffer {
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${CANVAS.width}" height="${CANVAS.height}">
     ${box(SAFE_ZONES.desktopMax, '#00E5FF', 'DESKTOP 2560x423', '18 12')}
     ${box(SAFE_ZONES.tablet, '#FFD400', 'TABLET 1855x423', '14 10')}
-    ${box(SAFE_ZONES.mobile, '#FF3B6B', 'TEXT SAFE 1546x423', '0')}
+    ${box(
+      SAFE_ZONES.mobile,
+      '#FF3B6B',
+      `TEXT SAFE ${TEXT_SAFE.width}x${TEXT_SAFE.height}`,
+      '0'
+    )}
     <line x1="${CANVAS.width / 2}" y1="0" x2="${CANVAS.width / 2}" y2="${CANVAS.height}"
       stroke="#FFFFFF" stroke-width="2" stroke-dasharray="10 14" opacity="0.45"/>
     <line x1="0" y1="${CANVAS.height / 2}" x2="${CANVAS.width}" y2="${CANVAS.height / 2}"
@@ -176,19 +181,36 @@ export async function checkSafeZone(png: Buffer): Promise<{
       height: TEXT_SAFE.height,
     },
     { name: 'top', left: 0, top: Math.max(0, TEXT_SAFE.y - strip), width: CANVAS.width, height: strip },
+    // Content that overflows *below* the safe box is clipped on a phone just as
+    // hard as content above it; leaving this region out hid exactly that.
+    {
+      name: 'bottom',
+      left: 0,
+      top: TEXT_SAFE.y + TEXT_SAFE.height,
+      width: CANVAS.width,
+      height: Math.min(strip, CANVAS.height - (TEXT_SAFE.y + TEXT_SAFE.height)),
+    },
   ];
 
   const hot: string[] = [];
   for (const r of regions) {
     if (r.width <= 0 || r.height <= 0) continue;
-    const stats = await sharp(png)
+    // `sharp().stats()` describes the input image rather than queued extract
+    // operations. Materialise the crop first or every region receives the
+    // full-banner statistics and out-of-crop text goes undetected.
+    const crop = await sharp(png)
       .extract({ left: r.left, top: r.top, width: r.width, height: r.height })
       .greyscale()
-      .stats();
+      .png()
+      .toBuffer();
+    const stats = await sharp(crop).stats();
     const channel = stats.channels[0];
     // A high standard deviation over a background region means hard edges,
     // i.e. glyphs or a logo rather than a gradient.
-    if (channel && channel.stdev > 62) hot.push(r.name);
+    // Full-raster GPT banners tend to have dark cinematic fields; glyphs and
+    // hard subject edges become detectable around 36 even when the whole
+    // region's variance is diluted by negative space.
+    if (channel && channel.stdev > 36) hot.push(r.name);
   }
 
   return hot.length === 0

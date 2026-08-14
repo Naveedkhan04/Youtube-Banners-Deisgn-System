@@ -1,0 +1,96 @@
+# RIO — channel banner, v3 (QA loop round 3).
+# Render:  npm run ybds -- build rio/banner.v3.yaml --qa
+#
+# Content-only brief (unchanged from client pack):
+#   Option A — Universe  |  Option B — Founder
+#   Headline: XANARIO only. No invented pack lines (eyebrow / sub / cta / meta
+#   left empty until locked Universe/Founder copy is supplied from the pack).
+#   Subject: Rio centered, white suit, silver tie, soft eyes / natural skin.
+#
+# v3 changes driven by the dual QA verdicts (GPT gpt-5.6-sol + Claude Opus):
+#   - Subject asset is pre-cut (imgly medium model) AND edge-feathered so the
+#     source photo's hard boundary (suit bleeding off 3 frame edges) melts
+#     into the plate instead of terminating in straight "pasted" lines.
+#   - Effect intensities tuned per judge notes (less vignette mud, bloom cut
+#     so the ghost backdrop word stays subliminal).
+#   - 03/04 are spotlight ALTERNATES for client choice: they resolve the
+#     centered template's structural type-over-face collision; 01/02 keep the
+#     pack's "Rio centered" brief.
+
+outDir: ../out/rio-v3
+
+defaults:
+  fonts:
+    display: Clash Display
+    body: Satoshi
+  assets:
+    - path: ./uploads/rio-cut-feather.png
+      role: person
+      cutout: false        # pre-cut + feathered; the pipeline must not re-mat it
+  ai:
+    backend: headless
+    quality: high
+    cache: true
+    prompt: >
+      Rio centered in frame. White suit, silver tie.
+      Soft eyes, natural skin. Premium portrait lighting.
+      No text, no logos, no watermarks in the plate.
+  export:
+    format: jpg
+    quality: 96
+  qa:
+    overlay: true
+    crops: true
+
+banners:
+  # Option A — Universe. Client brief: subject centered.
+  - name: 01-universe
+    template: centered
+    palette: midnight
+    effects:
+      - {name: aurora, intensity: 0.45}
+      - {name: bloom, intensity: 0.2}
+      - {name: grain, intensity: 0.12}
+      - {name: vignette, intensity: 0.28}
+      - {name: grade, intensity: 0.65}
+    content:
+      headline: XANARIO
+
+  # Option B — Founder. Client brief: subject centered, monochrome register.
+  - name: 02-founder
+    template: centered
+    palette: mono
+    effects:
+      - {name: aurora, intensity: 0.0}
+      - {name: bloom, intensity: 0.12}
+      - {name: grain, intensity: 0.16}
+      - {name: vignette, intensity: 0.32}
+      - {name: grade, intensity: 0.72}
+    content:
+      headline: XANARIO
+
+  # Alternate A — Universe in spotlight (face fully clear of type).
+  - name: 03-universe-spotlight
+    template: spotlight
+    palette: midnight
+    effects:
+      - {name: aurora, intensity: 0.75}
+      - {name: bloom, intensity: 0.55}
+      - {name: grain, intensity: 0.35}
+      - {name: vignette, intensity: 0.35}
+      - {name: grade, intensity: 0.65}
+    content:
+      headline: XANARIO
+
+  # Alternate B — Founder in spotlight (grain sells the mono film register).
+  - name: 04-founder-spotlight
+    template: spotlight
+    palette: mono
+    effects:
+      - {name: aurora, intensity: 0.35}
+      - {name: bloom, intensity: 0.45}
+      - {name: grain, intensity: 0.55}
+      - {name: vignette, intensity: 0.3}
+      - {name: grade, intensity: 0.4}
+    content:
+      headline: XANARIO

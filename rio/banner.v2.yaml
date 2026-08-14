@@ -1,0 +1,80 @@
+# RIO — channel banner.
+# Render:  npm run ybds -- build rio/banner.yaml --qa
+#
+# Content-only brief:
+#   Option A — Universe  |  Option B — Founder
+#   Headline: XANARIO only. No invented pack lines (eyebrow / sub / cta / meta
+#   left empty until locked Universe/Founder copy is supplied from the pack).
+#   Subject: Rio centered, white suit, silver tie, soft eyes / natural skin.
+
+outDir: ../out/rio-v2
+
+defaults:
+  fonts:
+    display: Clash Display
+    body: Satoshi
+  assets:
+    - path: ./uploads/rio-cut.png
+      role: person
+      cutout: false
+  # Headless Codex uses built-in GPT Image 2; no API key is read by this app.
+  ai:
+    backend: headless
+    quality: high
+    cache: true
+    # Subject direction shared by both variants (wardrobe + eyes). Background
+    # plate still comes from template/palette; do not paint type or logos.
+    prompt: >
+      Rio centered in frame. White suit, silver tie.
+      Soft eyes, natural skin. Premium portrait lighting.
+      No text, no logos, no watermarks in the plate.
+  export:
+    format: jpg
+    quality: 96
+  qa:
+    overlay: true
+    crops: true
+
+banners:
+  # Option A — Universe. Name-forward, subject centered.
+  # Locked universe copy lines from the pack: not present in-repo — do not invent.
+  - name: 01-universe
+    template: centered
+    palette: midnight
+    effects:
+      - {name: aurora, intensity: 0.45}
+      - {name: bloom, intensity: 0.20}
+      - {name: grain, intensity: 0.12}
+      - {name: vignette, intensity: 0.28}
+      - {name: grade, intensity: 0.65}
+    content:
+      headline: XANARIO
+
+  # Option B — Founder. Same lock rules; monochrome editorial register.
+  # Locked founder copy lines from the pack: not present in-repo — do not invent.
+  - name: 02-founder
+    template: centered
+    palette: mono
+    effects:
+      - {name: aurora, intensity: 0.0}
+      - {name: bloom, intensity: 0.12}
+      - {name: grain, intensity: 0.16}
+      - {name: vignette, intensity: 0.32}
+      - {name: grade, intensity: 0.72}
+    content:
+      headline: XANARIO
+
+  # Option C — Universe Spotlight. Alternative layout so the headline does
+  # not sit over the subject's face. Same lock rules as Option A.
+  # Locked universe copy lines from the pack: not present in-repo — do not invent.
+  - name: 03-universe-spotlight
+    template: spotlight
+    palette: midnight
+    effects:
+      - {name: aurora, intensity: 0.6}
+      - {name: bloom, intensity: 0.4}
+      - {name: grain, intensity: 0.15}
+      - {name: vignette, intensity: 0.35}
+      - {name: grade, intensity: 0.55}
+    content:
+      headline: XANARIO

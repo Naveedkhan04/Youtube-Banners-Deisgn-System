@@ -1,0 +1,568 @@
+import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { access, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { constants as fsConstants, existsSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { loadConfig } from '../config/load.js';
+import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
+
+export interface PipelineFiles {
+  full: string;
+  mobile: string;
+  guides: string;
+}
+
+export interface PipelineStatus {
+  stage: string;
+  log: string[];
+  done: boolean;
+  error?: string;
+  verdict?: 'PASS' | 'FAIL';
+  score?: number;
+  files?: PipelineFiles;
+}
+
+interface StoredFile {
+  name: string;
+  storedName: string;
+  kind: 'person' | 'reference' | 'background';
+}
+
+interface StudioRequest {
+  brief: string;
+  content: string;
+  channel: string;
+  imageUrl?: string;
+  files: StoredFile[];
+}
+
+interface ReferenceAnalysis {
+  mood: string;
+  lightOrDark: 'light' | 'dark';
+  colors: string[];
+  motifs: string[];
+}
+
+interface QaResult {
+  verdict: 'PASS' | 'FAIL';
+  score: number;
+  fixes: string[];
+}
+
+const moduleDir = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(moduleDir, '..', '..');
+const requestsRoot = path.join(repoRoot, 'studio-requests');
+
+function requestDir(id: string): string {
+  return path.join(requestsRoot, id);
+}
+
+function timestamp(): string {
+  return new Intl.DateTimeFormat('ja-JP', {
+    year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
+  }).format(new Date());
+}
+
+async function atomicJson(file: string, value: unknown): Promise<void> {
+  await mkdir(path.dirname(file), { recursive: true });
+  const temporary = `${file}.${process.pid}-${randomBytes(4).toString('hex')}.tmp`;
+  await writeFile(temporary, JSON.stringify(value, null, 2), 'utf8');
+  await rename(temporary, file);
+}
+
+async function persist(id: string, status: PipelineStatus): Promise<void> {
+  await atomicJson(path.join(requestDir(id), 'status.json'), status);
+}
+
+function addLog(status: PipelineStatus, message: string): void {
+  status.log.push(`[${timestamp()}] ${message}`);
+}
+
+async function enterStage(id: string, status: PipelineStatus, stage: string, message: string): Promise<void> {
+  status.stage = stage;
+  addLog(status, message);
+  await persist(id, status);
+}
+
+export async function readStatus(id: string): Promise<PipelineStatus> {
+  const raw = await readFile(path.join(requestDir(id), 'status.json'), 'utf8');
+  return JSON.parse(raw) as PipelineStatus;
+}
+
+function resolveExecutable(name: string): string {
+  if (path.isAbsolute(name) && existsSync(name)) return name;
+  const directories = (process.env.PATH ?? '').split(path.delimiter).filter(Boolean);
+  const extensions = process.platform === 'win32'
+    ? (process.env.PATHEXT ?? '.EXE;.CMD;.BAT;.COM').split(';')
+    : [''];
+  for (const directory of directories) {
+    for (const extension of extensions) {
+      const candidate = path.resolve(directory, process.platform === 'win32' ? `${name}${extension.toLowerCase()}` : name);
+      if (existsSync(candidate)) return candidate;
+      const originalCase = path.resolve(directory, `${name}${extension}`);
+      if (existsSync(originalCase)) return originalCase;
+    }
+  }
+  throw new Error(`実行ファイル「${name}」が見つかりません。PATH の設定をご確認ください。`);
+}
+
+function resolveCodexCommand(): { executable: string; prefix: string[] } {
+  const shim = resolveExecutable('codex');
+  if (process.platform === 'win32' && ['.cmd', '.bat', '.ps1', ''].includes(path.extname(shim).toLowerCase())) {
+    const script = path.join(path.dirname(shim), 'node_modules', '@openai', 'codex', 'bin', 'codex.js');
+    if (!existsSync(script)) throw new Error('Codex CLI の本体が見つかりません。Codex のインストールをご確認ください。');
+    return { executable: path.resolve(process.execPath), prefix: [path.resolve(script)] };
+  }
+  return { executable: path.resolve(shim), prefix: [] };
+}
+
+interface SpawnResult {
+  stdout: string;
+  stderr: string;
+}
+
+/* codex mirrors its whole session transcript to stderr; logging it verbatim
+   floods the user-visible status page. Keep a single trimmed line. */
+function note(stderr: string | undefined): string {
+  if (!stderr) return '';
+  return stderr
+    .replace(/Reading additional input from stdin\.\.\./g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 300);
+}
+
+async function runChild(executable: string, args: string[], timeoutMs: number): Promise<SpawnResult> {
+  const absoluteExecutable = path.resolve(executable);
+  return await new Promise<SpawnResult>((resolve, reject) => {
+    /* stdin must be closed: codex exec waits for stdin EOF before starting,
+       and a default piped stdin never closes — every call would time out. */
+    const child = spawn(absoluteExecutable, args, {
+      cwd: repoRoot,
+      shell: false,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    let expired = false;
+    const stopTree = () => {
+      if (process.platform === 'win32' && child.pid) {
+        const killer = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
+          windowsHide: true,
+          stdio: 'ignore',
+        });
+        killer.once('error', () => child.kill());
+      } else {
+        child.kill('SIGKILL');
+      }
+    };
+    const timer = setTimeout(() => {
+      expired = true;
+      stopTree();
+    }, timeoutMs);
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (chunk: string) => { stdout += chunk; });
+    child.stderr.on('data', (chunk: string) => { stderr += chunk; });
+    child.once('error', (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.once('close', (code, signal) => {
+      clearTimeout(timer);
+      if (expired) {
+        reject(new Error(`処理が制限時間（${Math.round(timeoutMs / 1000)}秒）を超えたため停止しました。${stderr ? `\n${stderr.slice(-2048)}` : ''}`));
+        return;
+      }
+      if (code !== 0) {
+        reject(new Error(`子プロセスが正常終了しませんでした（終了コード: ${code ?? '不明'}、シグナル: ${signal ?? 'なし'}）。${stderr ? `\n${stderr.slice(-2048)}` : ''}`));
+        return;
+      }
+      resolve({ stdout, stderr });
+    });
+  });
+}
+
+function stderrNote(stderr: string): string | undefined {
+  const text = stderr.trim();
+  return text ? text.slice(-2048) : undefined;
+}
+
+async function codexText(opts: {
+  model: string;
+  effort: string;
+  prompt: string;
+  images?: string[];
+  timeoutMs?: number;
+}): Promise<{ text: string; stderr?: string }> {
+  const codex = resolveCodexCommand();
+  const temporary = path.join(requestsRoot, `.codex-last-${process.pid}-${randomBytes(6).toString('hex')}.txt`);
+  const args = [...codex.prefix,
+    'exec', '--skip-git-repo-check', '--sandbox', 'read-only', '-m', opts.model,
+    '-c', `model_reasoning_effort="${opts.effort}"`,
+  ];
+  for (const image of opts.images ?? []) args.push('-i', path.resolve(image));
+  args.push('--output-last-message', path.resolve(temporary), '--', opts.prompt);
+  try {
+    const result = await runChild(codex.executable, args, opts.timeoutMs ?? 300_000);
+    let text = '';
+    try {
+      text = (await readFile(temporary, 'utf8')).trim();
+    } catch {
+      const lines = result.stdout.split(/\r?\n/);
+      let marker = -1;
+      for (let index = 0; index < lines.length; index++) {
+        if (/^codex\b/i.test(lines[index]?.trim() ?? '')) marker = index;
+      }
+      text = lines.slice(marker + 1).join('\n').trim();
+    }
+    if (!text) throw new Error('Codex から応答本文を取得できませんでした。');
+    return { text, stderr: stderrNote(result.stderr) };
+  } finally {
+    await rm(temporary, { force: true }).catch(() => undefined);
+  }
+}
+
+/**
+ * The rendering contract is the Studio's decision, not the copywriter's.
+ *
+ * `sol` writes the YAML from a prompt, and a prompt is a suggestion: it emitted
+ * `mode: full` even with `mode: layered` spelled out in the field reference,
+ * which cost a request its safe-area guarantee. Every field that decides HOW
+ * the banner is rendered is therefore stamped in code, after generation and
+ * after every fix round. Only `content`, `palette` and `ai.prompt` are the
+ * model's to choose.
+ */
+const STUDIO_MODE = 'layered';
+const STUDIO_REPAIR = 1;
+const MAX_FIX_ROUNDS = 1;
+
+function enforceAiContract(yamlText: string): string {
+  const document = (parseYaml(yamlText) ?? {}) as Record<string, unknown>;
+  const ai = (document.ai ?? {}) as Record<string, unknown>;
+  ai.backend = 'headless';
+  ai.mode = STUDIO_MODE;
+  ai.quality = 'high';
+  ai.cache = true;
+  ai.repair = STUDIO_REPAIR;
+  document.ai = ai;
+  return stringifyYaml(document);
+}
+
+function firstJsonBlock<T>(text: string): T {
+  const matched = text.match(/\{[\s\S]*?\}/);
+  if (!matched) throw new Error('JSON オブジェクトが見つかりません。');
+  return JSON.parse(matched[0]) as T;
+}
+
+function fencedYaml(text: string): string {
+  const matched = text.match(/```ya?ml\s*([\s\S]*?)```/i);
+  if (!matched?.[1]?.trim()) throw new Error('指定された YAML コードブロックが見つかりません。');
+  return matched[1].trim() + '\n';
+}
+
+function correctedYaml(text: string): string {
+  const fenced = text.match(/```(?:ya?ml)?\s*([\s\S]*?)```/i);
+  return (fenced?.[1] ?? text).trim() + '\n';
+}
+
+function yamlPrompt(request: StudioRequest, analysis: ReferenceAnalysis | undefined): string {
+  const uploads = request.files.length > 0
+    ? request.files.map((file) => `- 種別: ${file.kind}\n  パス: ./uploads/${file.storedName}`).join('\n')
+    : '- なし';
+  return `あなたは日本の一流ブランドデザイナーです。以下の依頼から、YouTubeバナーを1案だけ設計してください。
+
+【ユーザーの要望】
+${request.brief}
+
+【掲載したい内容】
+${request.content}
+
+【チャンネル名 / ブランド名】
+${request.channel}
+
+【参考画像の分析】
+${analysis ? JSON.stringify(analysis) : 'なし'}
+
+【アップロード一覧】
+${uploads}
+
+【出力契約】
+出力は、完全な単一バナー設定を収めた fenced \`\`\`yaml ブロック1個だけにしてください。トップレベルの単一設定とし、banners: リストは使わないでください。あなたは日本の一流コピーライターとして、直訳調・説明過多・不自然な漢語を避け、実際の日本ブランド広告で使える簡潔で品のあるネイティブ日本語へ整えてください（ブランド名はラテン文字のままでも構いません）。見出しは短く記憶に残る表現、補足文は自然な一文、CTAは簡潔な動詞表現にしてください。誤字、異体字、簡体字、中国語風の語順を混ぜてはいけません。すべての文字は content の各フィールドにだけ入れてください。文字を装飾として記述してはいけません。
+
+【フィールド参照】
+name
+template: spotlight | centered | split | showcase | editorial | profile（profile は人物写真の素材がある場合のみ。統計、経歴、ミッションのような情報量の多い内容で、かつ人物写真があるときに使う。人物写真がない場合は centered / split / editorial から選ぶ）
+palette: midnight | ember | aurora | royal | mono | editorial | circuit
+fonts: {display: Clash Display, body: Satoshi}
+content: {eyebrow?, headline?, subheadline?, cta?, meta?[], role?, chips?[], stats?[{value, unit, caption}], secondaryChip?, timeline?[], mission?{main, highlight, sub}}
+assets: [{path, role: person | background | logo, cutout, focalPoint: {x, y}}]
+effects: [{name: aurora | bloom | grain | vignette | grade, intensity: 0..1}]
+export: {format: jpg, quality: 98}
+qa: {overlay: true, crops: true}
+ai: {backend: headless, mode: layered, quality: high, cache: true, repair: 2, prompt: "（日本語のアートディレクション：世界観、光、色、構図、質感を具体的に）"}
+  ※ mode: layered では、内蔵 GPT Image 2 が「背景・人物・商品・図版などのアートワーク」と「日本語タイポグラフィ」を別々に生成し、文字を安全表示範囲へ正確に合わせて合成します。文字も含めて全ピクセルが画像生成によるもので、HTML文字やテンプレートは使いません。ai.prompt に書いた美術指示がそのまま制作指示になるため、必ず具体的に記述してください。backend / mode の値は必ずそのまま使ってください。
+  ※ 内蔵ツールの出力は最大でも横1829pxのため、1枚生成ではスマートフォン表示部分が引き伸ばされて文字がぼやけます。layered では文字を専用生成するため等倍以上の精細さで描画されます。文字は横1464×縦343の枠へ自動で収まりますが、文字数が多いほど小さくなるため、content の各項目は要点だけに絞ってください。
+  ※ template と effects は plate / none モード用です。palette は layered モードでも配色の基準として使われます。
+
+【素材の規則】
+person 種別は role: person にし、ファイル名に「cut」が含まれない限り cutout: true にしてください。reference 種別は分析のためだけに使い、asset へ含めないでください。background 種別と url-reference は role: background にし、重要な領域が中央に残る focalPoint を指定してください。
+
+【効果の目安】
+暗いパレット: aurora 0.55〜0.75、bloom 0.3〜0.55、grain 0.15〜0.35、vignette 0.22〜0.35、grade 0.4〜0.65。
+明るい circuit: aurora 0.15、bloom 0.35、grain 0.28、vignette 0.18、grade 0.30。`;
+}
+
+function qaPrompt(request: StudioRequest, warnings: string[]): string {
+  return `日本のシニア・アートディレクターとして、完成した全体バナーとスマートフォン表示を審査してください。
+
+依頼内容:
+${request.brief}
+
+掲載内容:
+${request.content}
+
+チャンネル名 / ブランド名:
+${request.channel}
+
+ビルド時の注意:
+${warnings.length > 0 ? warnings.join('\n') : 'なし'}
+
+次の条件をすべて満たす場合だけ PASS にしてください。
+1. スマートフォン画像内に、依頼された全テキストが1文字も欠けず完全に入っている。
+2. 日本語の字形、句読点、表記が正しく、ぼけ・ピクセル化・文字化け・簡体字置換がない。
+3. 背景、人物または商品、図版、装飾、文字が1枚の統一されたプレミアム広告として成立している。
+4. 安価なテンプレート感、汎用的なネオン背景、過剰な発光、低解像度、雑な合成感がない。
+5. 全体画像とスマートフォン画像の両方で、文字階層、余白、コントラストがプロ品質である。
+1項目でも満たさなければ必ず FAIL にしてください。出力は厳密なJSONだけにしてください: {"verdict":"PASS"|"FAIL","score":数値,"fixes":["次回の完全画像生成へ渡す具体的な修正指示（日本語、最大4件）"]}`;
+}
+
+async function downloadImage(url: string, destinationBase: string): Promise<string> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10_000);
+  try {
+    const response = await fetch(url, { signal: controller.signal, redirect: 'follow' });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const contentType = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() ?? '';
+    if (!contentType.startsWith('image/')) throw new Error('画像ではない応答でした。');
+    const declared = Number(response.headers.get('content-length') ?? 0);
+    if (declared > 15 * 1024 * 1024) throw new Error('画像が15MBを超えています。');
+    if (!response.body) throw new Error('画像データがありません。');
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    const reader = response.body.getReader();
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const bytes = value;
+      total += bytes.byteLength;
+      if (total > 15 * 1024 * 1024) {
+        await reader.cancel();
+        throw new Error('画像が15MBを超えています。');
+      }
+      chunks.push(bytes);
+    }
+    const subtype = contentType.slice('image/'.length);
+    const ext = subtype === 'jpeg' ? 'jpg' : subtype === 'svg+xml' ? 'svg' : subtype.replace(/[^a-z0-9]/g, '') || 'img';
+    const destination = `${destinationBase}.${ext}`;
+    await writeFile(destination, Buffer.concat(chunks.map((chunk) => Buffer.from(chunk))));
+    return path.basename(destination);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function ensureOutputs(directory: string, name: string): Promise<{ absolute: PipelineFiles; relative: PipelineFiles }> {
+  const full = path.join(directory, `${name}.jpg`);
+  const mobile = path.join(directory, 'qa', `${name}.mobile.jpg`);
+  const guides = path.join(directory, 'qa', `${name}.guides.jpg`);
+  await Promise.all([full, mobile, guides].map((file) => access(file, fsConstants.R_OK)));
+  return {
+    absolute: { full, mobile, guides },
+    relative: {
+      full: path.relative(path.dirname(directory), full).split(path.sep).join('/'),
+      mobile: path.relative(path.dirname(directory), mobile).split(path.sep).join('/'),
+      guides: path.relative(path.dirname(directory), guides).split(path.sep).join('/'),
+    },
+  };
+}
+
+async function pipeline(id: string, status: PipelineStatus): Promise<void> {
+  const directory = requestDir(id);
+  const uploadDir = path.join(directory, 'uploads');
+  const yamlPath = path.join(directory, 'banner.yaml');
+  const outDir = path.join(directory, 'out');
+
+  await enterStage(id, status, '受付', '依頼内容と画像を確認しています。');
+  const request = JSON.parse(await readFile(path.join(directory, 'request.json'), 'utf8')) as StudioRequest;
+  for (const file of request.files) {
+    const upload = path.join(uploadDir, file.storedName);
+    const info = await stat(upload);
+    if (!info.isFile()) throw new Error(`アップロード画像「${file.name}」を確認できません。`);
+  }
+  if (request.imageUrl) {
+    try {
+      const storedName = await downloadImage(request.imageUrl, path.join(uploadDir, 'url-reference'));
+      request.files.push({ name: storedName, storedName, kind: 'background' });
+      addLog(status, '画像URLから参考素材を保存しました。');
+    } catch (error) {
+      addLog(status, `画像URLは取得できなかったため、ほかの素材で続行します（${error instanceof Error ? error.message : String(error)}）。`);
+    }
+  }
+  addLog(status, '受付内容の確認が完了しました。');
+  await persist(id, status);
+
+  let analysis: ReferenceAnalysis | undefined;
+  const references = request.files.filter((file) => file.kind === 'reference' || file.kind === 'background');
+  if (references.length > 0) {
+    await enterStage(id, status, '参考画像分析', '参考画像の色、明暗、モチーフを分析しています。');
+    try {
+      const response = await codexText({
+        model: 'gpt-5.6-terra', effort: 'medium',
+        images: references.slice(0, 3).map((file) => path.join(uploadDir, file.storedName)),
+        prompt: '参考画像のデザイン言語を分析してください。出力は厳密なJSONだけにしてください: {"mood":"文字列","lightOrDark":"light"|"dark","colors":["#RRGGBB","#RRGGBB","#RRGGBB"],"motifs":["文字列（最大4件）"]}',
+      });
+      if (note(response.stderr)) addLog(status, `画像分析からの補足: ${note(response.stderr)}`);
+      analysis = firstJsonBlock<ReferenceAnalysis>(response.text);
+      addLog(status, '参考画像の特徴を設計方針へ反映しました。');
+    } catch (error) {
+      addLog(status, `参考画像の分析結果を読み取れなかったため、依頼文を基準に続行します（${error instanceof Error ? error.message : String(error)}）。`);
+    }
+    await persist(id, status);
+  } else {
+    await enterStage(id, status, '参考画像分析', '参考画像がないため、画像分析を省略しました。');
+  }
+
+  await enterStage(id, status, 'コピー生成', '掲載内容を整理し、バナー設定を作成しています。');
+  const generated = await codexText({ model: 'gpt-5.6-sol', effort: 'high', prompt: yamlPrompt(request, analysis) });
+  if (note(generated.stderr)) addLog(status, `設定生成からの補足: ${note(generated.stderr)}`);
+  let yaml = enforceAiContract(fencedYaml(generated.text));
+  await writeFile(yamlPath, yaml, 'utf8');
+  addLog(status, '日本語コピーとレイアウト設定を作成しました。');
+  await persist(id, status);
+
+  await enterStage(id, status, '設定検証', '生成した設定を実際のプロジェクトスキーマで検証しています。');
+  let bannerName = '';
+  try {
+    const loaded = await loadConfig(yamlPath);
+    bannerName = loaded.banners[0]?.name ?? '';
+    if (!bannerName) throw new Error('バナー名が設定されていません。');
+  } catch (firstError) {
+    addLog(status, '設定に修正が必要なため、自動修復を1回実行します。');
+    const repaired = await codexText({
+      model: 'gpt-5.6-luna', effort: 'low',
+      prompt: `次のYAMLを、検証エラーだけを直して有効な単一バナー設定にしてください。出力は修正済みYAMLだけにし、説明は書かないでください。\n\n【YAML】\n${yaml}\n\n【検証エラー】\n${firstError instanceof Error ? firstError.message : String(firstError)}`,
+    });
+    if (note(repaired.stderr)) addLog(status, `設定修復からの補足: ${note(repaired.stderr)}`);
+    yaml = correctedYaml(repaired.text);
+    await writeFile(yamlPath, yaml, 'utf8');
+    try {
+      const loaded = await loadConfig(yamlPath);
+      bannerName = loaded.banners[0]?.name ?? '';
+      if (!bannerName) throw new Error('バナー名が設定されていません。');
+    } catch (secondError) {
+      throw new Error(`設定を自動修復できませんでした。入力内容を少し簡潔にして再試行してください。詳細: ${secondError instanceof Error ? secondError.message : String(secondError)}`);
+    }
+  }
+  addLog(status, '設定の検証が完了しました。');
+  await persist(id, status);
+
+  let fixRounds = 0;
+  let lastQa: QaResult | undefined;
+  let lastFiles: { absolute: PipelineFiles; relative: PipelineFiles } | undefined;
+  while (true) {
+    await enterStage(id, status, 'レンダリング', fixRounds === 0 ? 'バナー画像と表示範囲ガイドを描画しています。' : `修正案を反映して再描画しています（${fixRounds}回目）。`);
+    /* Full mode renders a whole design job (artwork generation included) inside
+       this child, and it may take a safe-area fix round with it — minutes, not
+       seconds. The old 5-minute budget belonged to the local template path. */
+    const render = await runChild(process.execPath, [path.join(repoRoot, 'dist', 'cli.js'), 'build', path.resolve(yamlPath), '--qa', '-o', path.resolve(outDir)], 1_800_000);
+    if (render.stderr.trim()) addLog(status, `描画処理からの補足: ${render.stderr.trim().slice(-2048)}`);
+    const warnings = render.stdout.split(/\r?\n/)
+      .filter((line) => line.includes('warn:') || line.includes('safe-zone:'))
+      .map((line) => line.trim());
+    for (const warning of warnings) addLog(status, `描画時の注意: ${warning}`);
+    lastFiles = await ensureOutputs(outDir, bannerName);
+    status.files = lastFiles.relative;
+    addLog(status, '全体画像、スマートフォン表示、表示範囲ガイドを出力しました。');
+    await persist(id, status);
+
+    await enterStage(id, status, '品質テスト', '全体画像とスマートフォン表示を品質審査しています。');
+    const judged = await codexText({
+      model: 'gpt-5.6-terra', effort: 'medium',
+      images: [lastFiles.absolute.full, lastFiles.absolute.mobile],
+      prompt: qaPrompt(request, warnings),
+    });
+    if (note(judged.stderr)) addLog(status, `品質審査からの補足: ${note(judged.stderr)}`);
+    lastQa = firstJsonBlock<QaResult>(judged.text);
+    if (!['PASS', 'FAIL'].includes(lastQa.verdict) || !Number.isFinite(lastQa.score) || !Array.isArray(lastQa.fixes)) {
+      throw new Error('品質審査の応答形式が正しくありませんでした。');
+    }
+    status.verdict = lastQa.verdict;
+    status.score = Math.max(0, Math.min(100, lastQa.score));
+    addLog(status, lastQa.verdict === 'PASS' ? `品質テストに合格しました（${Math.round(status.score)}点）。` : `品質テストで修正候補が見つかりました（${Math.round(status.score)}点）。`);
+    await persist(id, status);
+
+    if (lastQa.verdict === 'PASS') break;
+    if (fixRounds >= MAX_FIX_ROUNDS) {
+      throw new Error(
+        `完成画像は${MAX_FIX_ROUNDS + 1}回の生成後も品質・文字・安全表示範囲の審査に合格しませんでした。` +
+          `不合格画像は完成品として配信しません。修正点: ${lastQa.fixes.slice(0, 4).join(' / ')}`
+      );
+    }
+    fixRounds += 1;
+    /* The image jobs own artwork, copy and layout, so template surgery has
+       nothing to act on. The one lever that genuinely changes the result is the
+       art direction they receive — and because the job cache is keyed on that
+       text, appending the QA fixes forces a real regeneration. `content` is
+       never touched, which keeps the copy contractual by construction rather
+       than by asking a model nicely. */
+    try {
+      const document = (parseYaml(yaml) ?? {}) as Record<string, unknown>;
+      const ai = (document.ai ?? {}) as Record<string, unknown>;
+      const previousDirection = typeof ai.prompt === 'string' ? ai.prompt.trim() : '';
+      ai.prompt = [
+        previousDirection,
+        `【${fixRounds}回目の修正指示】`,
+        ...lastQa.fixes.slice(0, 4).map((fix) => `- ${fix}`),
+      ]
+        .filter((line) => line.length > 0)
+        .join('\n');
+      document.ai = ai;
+      /* Re-apply the contract: this round previously hardcoded mode: full,
+         which silently downgraded the retry to the one-pass path and undid the
+         safe-area guarantee the first render had. */
+      yaml = enforceAiContract(stringifyYaml(document));
+      await writeFile(yamlPath, yaml, 'utf8');
+      await loadConfig(yamlPath);
+    } catch (fixError) {
+      addLog(status, `修正指示を設定へ反映できませんでした。直前の結果で終了します（${fixError instanceof Error ? fixError.message : String(fixError)}）。`);
+      break;
+    }
+    addLog(status, `品質修正を反映して再生成します（${fixRounds}/${MAX_FIX_ROUNDS}回）。`);
+    await persist(id, status);
+  }
+
+  status.stage = '完了';
+  status.done = true;
+  status.verdict = lastQa?.verdict;
+  status.score = lastQa ? Math.max(0, Math.min(100, lastQa.score)) : undefined;
+  status.files = lastFiles?.relative;
+  addLog(status, 'すべての工程と品質審査が完了しました。');
+  await persist(id, status);
+}
+
+export async function runPipeline(id: string): Promise<void> {
+  const status: PipelineStatus = { stage: '受付', log: [], done: false };
+  try {
+    await pipeline(id, status);
+  } catch (error) {
+    status.stage = 'エラー';
+    status.done = true;
+    status.error = error instanceof Error ? error.message : String(error);
+    addLog(status, `処理を完了できませんでした: ${status.error}`);
+    await persist(id, status).catch(() => undefined);
+  }
+}
