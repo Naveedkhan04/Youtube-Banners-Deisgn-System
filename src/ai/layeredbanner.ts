@@ -41,6 +41,14 @@ const ARTWORK_FILE = 'artwork.png';
 const LOCKUP_FILE = 'lockup.png';
 const MAX_USER_REFERENCES = 5;
 
+/**
+ * Words that mean "there is a human in this frame", in the languages the briefs
+ * actually arrive in. Used to keep portraits away from the centre-split
+ * archetypes; a false positive only narrows the layout pool, so err inclusive.
+ */
+const PERSON_HINT =
+  /人物|男性|女性|人の|ポートレート|モデル|講師|社員|スタッフ|経営者|笑顔|顔|person|people|portrait|presenter|model|founder|host|man\b|woman\b|face/i;
+
 /** Alpha ramp for the key field, in max-channel distance (0..255). */
 const KEY_SOFT_FLOOR = 12;
 const KEY_SOFT_CEIL = 44;
@@ -157,7 +165,7 @@ function zoneWords(zone: TypeZone): string {
 function qualityDirection(quality: Banner['ai']['quality']): string {
   if (quality === 'low') return 'Use polished draft quality.';
   if (quality === 'medium') return 'Use premium production quality.';
-  return 'Use the highest final-delivery quality: crisp edges, refined materials, natural texture, controlled light, deep tonal separation, and no compression artifacts, cheap glow, generic stock styling or template look.';
+  return 'Use the highest final-delivery quality: crisp edges, refined materials, natural texture, controlled light, deep tonal separation, and no compression artifacts, cheap glow, generic stock styling or template look. Push material realism as far as the medium allows: true glass/liquid refraction and caustics, accurate specular highlights, fine surface micro-texture (fabric weave, brushed metal, ceramic glaze, grain, skin pores, dust and petal detail), physically coherent shadows and reflections, and a photographic depth of field — this must look like a frame from a real luxury advertising shoot, not an illustration or a render.';
 }
 
 const RAW_OUTPUT_RULE = [
@@ -202,9 +210,15 @@ function artworkPrompt(input: LayeredBannerInput, outputPath: string, layout: Ba
     '',
     `THE CENTRE BAND (between ${bandTop}% and ${bandBottom}% of the image height) is the only region a phone shows.`,
     `Inside that band, the ${zoneWords(layout.zone)} must stay calm, even and low-contrast — no busy detail, no hard edges, no bright highlights — because the typography is placed there. The rest of the band belongs to the composition above.`,
+    `REQUIRED DEFOCUS UNDER THE TYPE: render that ${zoneWords(layout.zone)} of the band with a genuine shallow-depth-of-field softening of roughly 10% to 20% strength — about 10% where the ground is already simple (sky, still water, plain wall, deep shade) and up to 20% wherever it carries busy detail (foliage, fields, fabric, architecture, crowds). This is a gentle optical veil that dissolves distracting micro-detail and settles the tone so type can sit on it; the scene must remain clearly recognisable through it, never smeared into mush.`,
+    'Let that softening fall off gradually as real lens blur does. There must be no visible rectangle, band edge, seam, halo or rim marking where it begins — a viewer should not be able to point at the boundary. Never soften the whole frame, and never soften the hero subject itself.',
     'If the composition includes a person, their FACE must sit completely inside that band — head, eyes and jaw all between those two percentages, not above them. The body may run out of the band below; the face may not run out above it.',
     'This is the single most common failure: a portrait composed for the full canvas puts the head near the top, and the phone crop then shows only a torso. Compose the face for the band first, then build the rest of the frame around it.',
     'Concretely: frame any person from mid-chest up, with the EYE LINE at roughly 45% of the frame height and clear headroom above the hair. Do not crown the head against the top edge.',
+    `THE SAME RULE GOVERNS A PRODUCT OR OBJECT HERO — and this is the second most common failure: a bowl, bottle, jar, plate, box or package photographed resting on a surface lands in the lower third of the frame by pure photographic instinct, and the phone crop then shows NONE of it, because everything below ${bandBottom}% is discarded.`,
+    `Concretely: the hero object's ENTIRE silhouette — lid/rim/top, body and base together — must sit between ${bandTop}% and ${bandBottom}% of the frame height, with its vertical CENTRE at roughly 50% and clear margin above and below it inside the band. Keep its total height to about a quarter of the frame height or less so that margin genuinely exists.`,
+    'To make that look natural rather than floating, raise the camera and the supporting surface — table, plinth, counter, tray, terrain horizon — up to the middle of the frame, or shoot the object level or slightly from below, so it rests at mid-frame by construction. Anything that remains in the lower third must be croppable decoration only (grass, petals, cloth, blurred foreground), never the hero object.',
+    'ENRICH THE FRAME WITH THE SAME PRODUCT AT OTHER ANGLES: where the hero is a product, place one or two further instances of that SAME product at different angles or distances — three-quarter, side profile, a soft out-of-focus close-up — out in the full-bleed area beyond the band, held at lower contrast and softer focus so they read as supporting set-dressing and never compete with the hero for attention.',
     '',
     'THE FULL CANVAS MUST NOT BE EMPTY:',
     'A TV shows the entire image, so everything outside that centre band is part of the design, not padding. Dead space, an empty gradient or a plain vignette reads as an unfinished banner.',
@@ -255,6 +269,14 @@ function contrastRatio(a: number, b: number): number {
 }
 
 /** Undo the sRGB transfer function for one 0..1 channel value. */
+/** Clamp a despilled channel back into a byte. */
+function clampByte(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  if (value <= 0) return 0;
+  if (value >= 255) return 255;
+  return Math.round(value);
+}
+
 function linearise(value: number): number {
   return value <= 0.04045
     ? value / 12.92
@@ -294,6 +316,10 @@ function lockupPrompt(
     'The headline must be the largest, most dominant element by a clear margin. An eyebrow, brand line, category list or CTA must never be set larger or heavier than the headline; those are supporting elements and should be markedly smaller.',
     'Set the type flat and confident. No chrome, metallic, embossed, bevelled, extruded, 3D, outlined-and-filled, drop-shadowed-into-relief or engraved lettering — that treatment reads as clip art and destroys legibility at phone size. Solid fills, clean edges, at most a soft shadow for separation.',
     'No heavy outer glow or halo around the glyphs, and no mid-grey or washed-out type: the headline must be a solid, near-maximum-contrast colour against the field. Grey type with a glow scores as legible on paper and looks weak on a phone.',
+    '',
+    'EVERY LINE APPEARS EXACTLY ONCE — NO MIRRORED OR DUPLICATED COPY:',
+    'Render each supplied string a single time in the whole lockup. Never repeat the eyebrow, headline, support line, label row or call to action on both sides of the frame, and never fill an empty side by copying a block from the other side. A layout that splits copy across a gap splits DIFFERENT parts of one message into those positions; it never duplicates the same words.',
+    'If a composition leaves a side looking bare, rebalance by resizing and repositioning the single set of elements — never by cloning them.',
     '',
     'BALANCE:',
     'Give the lockup even optical margins — the space above the first line should match the space below the last, and left and right insets should match.',
@@ -427,9 +453,24 @@ export async function keyLockup(buffer: Buffer): Promise<KeyedLockup | null> {
       if (alpha < 16) alpha = 0;
 
       const dst = (y * width + x) * 4;
-      rgba[dst] = r;
-      rgba[dst + 1] = g;
-      rgba[dst + 2] = b;
+      /* Colour unmixing (despill).
+         An edge pixel is a blend of ink and key field: observed = ink*a +
+         key*(1-a). Storing `observed` with a partial alpha therefore composites
+         a key-coloured halo around every stroke — the glyph edge carries the
+         flat field's tone into the artwork. On fine Japanese strokes at mobile
+         size that fringe is what reads as ragged, pixelated type. Recover the
+         true ink instead: ink = (observed - key*(1-a)) / a. */
+      if (alpha > 0 && alpha < 255) {
+        const a = alpha / 255;
+        const inv = 1 - a;
+        rgba[dst] = clampByte((r - kr * inv) / a);
+        rgba[dst + 1] = clampByte((g - kg * inv) / a);
+        rgba[dst + 2] = clampByte((b - kb * inv) / a);
+      } else {
+        rgba[dst] = r;
+        rgba[dst + 1] = g;
+        rgba[dst + 2] = b;
+      }
       rgba[dst + 3] = alpha;
 
       if (alpha >= INK_ALPHA) {
@@ -721,7 +762,17 @@ export async function assembleBanner(
   let layer = sharp(lockup.data, {
     raw: { width: lockup.width, height: lockup.height, channels: 4 },
   }).resize(width, height, { fit: 'fill', kernel: sharp.kernel.lanczos3 });
-  if (scale > 1.05) layer = layer.sharpen({ sigma: 0.5, m1: 0.3, m2: 1.1 });
+  if (scale > 1.05) {
+    layer = layer.sharpen({ sigma: 0.5, m1: 0.3, m2: 1.1 });
+  } else if (scale < 0.9) {
+    /* The lockup routinely arrives with ~1700px of ink and is placed into a
+       600-900px box, so the common case is a 0.4-0.5x downscale. Lanczos3
+       resolves that cleanly but leaves the stroke edges slightly slack; a light
+       unsharp restores the acutance that makes small kana read as type rather
+       than as a soft smudge. Kept gentle so it sharpens edges without ringing
+       the thin horizontal strokes Japanese faces are full of. */
+    layer = layer.sharpen({ sigma: 0.6, m1: 0.5, m2: 1.4 });
+  }
   const layerPng = await layer.png({ compressionLevel: 9 }).toBuffer();
 
   // Centre the lockup inside the quiet run it was sized for.
@@ -740,7 +791,13 @@ export async function assembleBanner(
 
 async function jobKey(input: LayeredBannerInput): Promise<string> {
   const hash = createHash('sha256')
-    .update('layered-artwork-plus-keyed-lockup-v1')
+    /* Bump this whenever the artwork/lockup prompts change materially. The key
+       hashes the user's inputs, not the prompt text, so without a bump a cached
+       raster generated under the old art direction is served forever and the
+       new rules look like they simply did not work. v2 = centre-band product
+       placement, 10-20% defocus under the type, supporting product angles.
+       v3 = person-aware layout pool, no-duplicate-copy rule, edge despill. */
+    .update('layered-artwork-plus-keyed-lockup-v3')
     .update('\0')
     .update(JSON.stringify(input.banner.content))
     .update('\0')
@@ -807,7 +864,14 @@ export async function generateLayeredBanner(
   /* One composition archetype per banner, derived from the same key the cache
      uses: a given brief always renders the same way, but different briefs
      spread across the whole vocabulary instead of repeating one design. */
-  const layout = pickLayout(path.basename(dir), input.banner.ai.layout);
+  /* A person is not always an uploaded asset: most briefs simply describe one
+     and the artwork model invents them. Selection happens before the artwork
+     exists, so the art direction text is the only signal available at this
+     point — check it as well as the assets. */
+  const hasPerson =
+    input.banner.assets.some((asset) => asset.role === 'person') ||
+    PERSON_HINT.test(input.banner.ai.prompt ?? '');
+  const layout = pickLayout(path.basename(dir), input.banner.ai.layout, hasPerson);
   warnings.push(`ai(layered): composition "${layout.key}" (type zone: ${layout.zone}).`);
 
   const cached = cache && existsSync(artworkPath) && existsSync(lockupPath);

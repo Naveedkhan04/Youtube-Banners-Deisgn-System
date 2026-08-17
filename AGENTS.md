@@ -66,6 +66,79 @@ center mobile crop.
   is not proof of compliance.
 - A mobile crop with one clipped or missing character must fail QA and trigger
   a new complete-raster generation. Never repair it with a local overlay.
+- A face (eyes, nose, mouth) that is partially or fully cropped out of the
+  mobile-safe rectangle is the same class of failure as missing text.
+- A hero product/object must be scaled so its entire silhouette — cap/lid/top,
+  body and base — fits inside the mobile-safe rectangle with visible margin on
+  every side. A product whose top or bottom is sliced off by the safe-zone
+  edge (oversized, not just off-center) must fail QA the same as a clipped
+  face or clipped text, and trigger a new complete-raster generation with the
+  product rendered smaller.
+- Every glyph must be crisp and fully formed — no soft, melted, warped,
+  double-exposed or background-dissolved strokes. Blurry or malformed
+  characters fail QA even if every character is technically present and
+  correctly spelled.
+- All three narrow crops (mobile, tablet, desktop strip) share one 423px
+  vertical band; only their width differs. A hero subject anchored in the
+  lower third of the canvas — the default photographic instinct for a bowl,
+  bottle or package resting on a surface — is invisible in every one of them.
+  The hero subject's silhouette must sit inside that band, with its vertical
+  centre between 45% and 55% of canvas height. A hero subject missing from
+  `qa/*.mobile.jpg` is a QA failure, not a stylistic choice.
+- Foreground elements below the band are permitted only as croppable
+  decoration (grass, petals, cloth, blur), never as the hero subject.
+
+## Text legibility contract
+
+- Contrast is composed, not assumed. Type is never placed over busy
+  mid-tone photographic detail and left to fend for itself.
+- The area behind the lockup must be resolved in-camera: shallow depth of
+  field, shade, haze, open sky/water/wall, or a graded scrim that reads as
+  atmospheric light — never a pasted rectangle.
+- A light defocus of roughly 10–20% strength is required on the picture area
+  directly behind the text lockup: ~10% over an already-simple backdrop, up to
+  ~20% over busy detail. It must dissolve distracting micro-detail while
+  leaving the scene clearly recognisable.
+- That softening is produced by GPT Image 2 inside the single raster. It is
+  never a local post-process — a local blur would be a visible design pixel
+  and is barred by the full-mode architecture above.
+- The softened zone must fade out gradually. A visible rectangle, hard edge,
+  seam or halo around the lockup fails QA, as does blurring the hero subject
+  or the whole canvas.
+- Every line, including eyebrow, chip/label rows and fine print, must clear a
+  strong luminance separation from its backdrop and be readable at arm's
+  length on a phone.
+- No text smaller than roughly one twelfth of the safe-box height, and no
+  hairline weights at small sizes.
+- Drop shadows and glow may refine an already-legible edge; they may never be
+  used to manufacture legibility that the tonal relationship does not provide.
+
+## Product/subject enrichment contract
+
+- When the hero subject is a product, GPT Image 2 may add one or two
+  supporting instances of the SAME product at different angles or distances
+  (three-quarter, profile, soft-focus close-up) in the full-bleed background
+  outside the safe zone, kept lower-contrast/softer than the hero so they read
+  as set-dressing, not a second hero. These never replace or compete with the
+  primary hero product inside the safe zone.
+
+## Negative-space and balance contract
+
+- The full canvas is graded, not just the safe box: never accept a result
+  where one side of the safe box is empty background/atmosphere while the
+  other side carries every line of copy stacked together. That is a rejected
+  composition, not a style choice.
+- When a person or hero subject sits centred or center-weighted in the frame,
+  the copy lockup must be split around them — part on the open side, part on
+  the side the subject leans/looks toward — matched in size and baseline, not
+  dumped entirely on whichever side happens to be empty.
+- When the subject clearly occupies one third (left or right), the opposite
+  two-thirds may carry the full stack, but the subject's side must still hold
+  real visual weight (texture, light, a supporting motif) — never flat dead
+  space.
+- QA (`src/studio/pipeline.ts`) must treat a heavy one-sided text stack next
+  to an empty opposite half as a visual-quality failure and request a
+  corrected complete regeneration, the same as a safe-zone violation.
 
 ## Japanese copy contract
 

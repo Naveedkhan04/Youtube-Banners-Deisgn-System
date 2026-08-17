@@ -57,7 +57,7 @@ export const LAYOUTS: BannerLayout[] = [
     artwork:
       'Portrait-in-a-shape: the person is centred inside a distinct geometric frame — a circle, diamond, rounded rectangle or torn-paper window — with the scene continuing around it. Keep the areas immediately left and right of that shape clean, because the channel name is set across them.',
     typography:
-      'Split the copy around a hole in the middle: the channel name breaks into two parts set on the left and right of centre, at the same size and baseline, with the supporting copy centred underneath. Leave a clear empty column down the middle.',
+      'Split ONE headline around a hole in the middle: the single channel-name line is cut at a natural break, its FIRST half set left of centre and its SECOND half right of centre, at the same size and baseline — together they read as one continuous line interrupted by the portrait, never as two blocks. Every other element appears exactly once: one eyebrow, one support line, one label row, all centred underneath. Never repeat a word, line or label on both sides.',
   },
   {
     key: 'rails',
@@ -94,11 +94,41 @@ export const LAYOUTS: BannerLayout[] = [
 ];
 
 /**
+ * Layouts that hold a person to one side, leaving a single uninterrupted field
+ * for the copy.
+ *
+ * A portrait used to be able to land on any archetype, because selection was a
+ * bare hash over the whole vocabulary. `centre-portrait-flanked` then asked for
+ * the wordmark to be "split around a hole in the middle... at the same size and
+ * baseline", which the typography model resolved by repeating the entire block
+ * verbatim on both sides of the face — two eyebrows, two support lines, two
+ * label rows. Duplicated copy is worse than an unbalanced one, so a person
+ * banner now only draws from layouts that give the type one contiguous side.
+ *
+ * `portrait-left` leads the list deliberately: subject left, copy right is the
+ * requested house composition, so it wins the common case while the remaining
+ * entries keep different briefs from collapsing into one identical design.
+ */
+const PERSON_LAYOUT_KEYS = [
+  'portrait-left',
+  'portrait-left',
+  'portrait-right',
+  'subject-overlap',
+] as const;
+
+/**
  * Pick a layout deterministically from a hash so a given brief always renders
  * the same way (the cache depends on it) while different briefs spread across
  * the whole vocabulary.
+ *
+ * `hasPerson` narrows the pool rather than changing the hash, so a brief keeps
+ * its identity and the cache key stays meaningful.
  */
-export function pickLayout(seed: string, override?: string): BannerLayout {
+export function pickLayout(
+  seed: string,
+  override?: string,
+  hasPerson = false
+): BannerLayout {
   if (override) {
     const chosen = LAYOUTS.find((layout) => layout.key === override);
     if (chosen) return chosen;
@@ -106,6 +136,11 @@ export function pickLayout(seed: string, override?: string): BannerLayout {
   let hash = 0;
   for (let i = 0; i < seed.length; i++) {
     hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
+  }
+  if (hasPerson) {
+    const key = PERSON_LAYOUT_KEYS[hash % PERSON_LAYOUT_KEYS.length];
+    const chosen = LAYOUTS.find((layout) => layout.key === key);
+    if (chosen) return chosen;
   }
   return LAYOUTS[hash % LAYOUTS.length] as BannerLayout;
 }
