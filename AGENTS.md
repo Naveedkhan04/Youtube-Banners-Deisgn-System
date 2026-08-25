@@ -42,9 +42,12 @@ config or a doc.
   model. Never pass `gpt-image-2` or `gpt-2.0` to `codex -m`.
 - The internal Codex orchestration model must remain a supported GPT-5 agent
   model, named by `YBDS_HEADLESS_AGENT_MODEL` (default `gpt-5.6-sol`).
-  Studio YAML / analysis / QA still uses Gemini as a *text* LLM via
-  `YBDS_STUDIO_LLM_MODEL` (default `gemini-3.6-flash`) and `GEMINI_API_KEY`;
-  that key is never used for image generation.
+- Studio's own text work — reference analysis, YAML copy planning, repair and
+  QA judging — runs on the same logged-in Codex CLI, via
+  `YBDS_STUDIO_TEXT_MODEL` (default `gpt-5.6-sol`) in a read-only sandbox.
+  There is no text API either: Studio must never require a second credential
+  just to plan copy and judge quality. Do not reintroduce a Gemini/HTTP text
+  backend.
 - Claude Code or Grok may edit, diagnose, and run this repository, but they must
   use the repository commands. They must not simulate a successful generation.
   The runtime image dependency is a locally installed and authenticated Codex

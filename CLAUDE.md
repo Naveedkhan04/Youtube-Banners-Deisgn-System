@@ -55,12 +55,12 @@ always win; the loader never overwrites them.
 | Variable | Purpose | Default |
 | --- | --- | --- |
 | `YBDS_HEADLESS_AGENT_MODEL` | Codex **orchestration** model (`codex -m`). Must be a GPT-5 agent model; an invalid value is ignored with a warning. | `gpt-5.6-sol` |
-| `YBDS_STUDIO_LLM_MODEL` | Gemini **text** model for Studio copy planning and QA judging. | `gemini-3.6-flash` |
-| `GEMINI_API_KEY` | Auth for that text model. `GOOGLE_API_KEY` / `GOOGLE_AI_API_KEY` also accepted. Studio copy generation and QA fail without it. | — |
+| `YBDS_STUDIO_TEXT_MODEL` | Codex model for Studio copy planning, repair and QA judging. Runs in a read-only sandbox. | `gpt-5.6-sol` |
 | `CODEX_HOME` | Where generated rasters are harvested from (`<CODEX_HOME>/generated_images/`). | `~/.codex` |
 
-`GEMINI_API_KEY` is **text only**. It is never used for image generation — that
-is exclusively the Codex CLI. No image API key exists in this project.
+**No API key of any kind is required.** Images and Studio's text work both run
+through the one logged-in Codex CLI. If Studio reports a missing model, the
+Codex CLI is not installed, not logged in, or out of usage — not missing a key.
 
 ---
 
@@ -111,7 +111,6 @@ npm.cmd run ybds -- build whatsapp-business-cover\banner.yaml --qa -o whatsapp-b
 | `src/ai/imagejob.ts` | The one image dispatcher. Codex only. |
 | `src/ai/casting.ts` | `JAPANESE_CASTING_RULE`, shared verbatim by all three prompt builders so they cannot drift. |
 | `src/ai/backend.ts` | `plate`-mode background generation and Codex CLI resolution. |
-| `src/ai/geminillm.ts` | Gemini as a **text** LLM. Never generates pixels. |
 | `src/build.ts` | Orchestrates a build; short-circuits full mode before local asset/template/font/Chromium work. |
 | `src/export/output.ts` | Delivery encode, QA crops, QA overlay, safe-zone spill check. |
 | `src/studio/pipeline.ts` | Studio's copy planning, YAML stamping, QA judging, fix rounds. |

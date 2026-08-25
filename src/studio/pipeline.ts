@@ -5,7 +5,7 @@ import { constants as fsConstants, existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadConfig } from '../config/load.js';
-import { geminiText } from '../ai/geminillm.js';
+import { resolveCodex } from '../ai/backend.js';
 import { resolvePlatform, type PlatformId } from '../core/platforms.js';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { storeGeneratedBanner } from "./upload-mcp.js";
@@ -166,7 +166,7 @@ interface SpawnResult {
   stderr: string;
 }
 
-/* Gemini / child stderr can be noisy; keep a single trimmed line for the UI. */
+/* Child stderr can be noisy; keep a single trimmed line for the UI. */
 function note(stderr: string | undefined): string {
   if (!stderr) return '';
   return stderr
@@ -233,19 +233,67 @@ async function runChild(
 }
 
 /**
- * Studio LLM: Gemini only (no Codex). Codex usage is exhausted on this machine;
- * analysis / YAML / repair / QA must not touch ChatGPT credits.
+ * Studio LLM: the logged-in Codex CLI, same dependency the image path already
+ * requires. Deliberately not an HTTP API — Studio must not need a second
+ * credential just to plan copy and judge quality.
+ *
+ * Read-only sandbox: this call reasons about text and images, it never writes.
  */
+const STUDIO_TEXT_MODEL = process.env.YBDS_STUDIO_TEXT_MODEL?.trim() || 'gpt-5.6-sol';
+
 async function studioLlm(opts: {
   prompt: string;
   images?: string[];
   timeoutMs?: number;
 }): Promise<{ text: string; stderr?: string }> {
-  return geminiText({
-    prompt: opts.prompt,
-    images: opts.images,
-    timeoutMs: opts.timeoutMs,
-  });
+  const codex = resolveCodex();
+  if (!codex) {
+    throw new Error(
+      'Codex CLI が見つかりません。Studio のコピー生成・品質審査には、ログイン済みの Codex CLI が必要です。'
+    );
+  }
+  const temporary = path.join(
+    requestsRoot,
+    `.codex-last-${process.pid}-${randomBytes(6).toString('hex')}.txt`
+  );
+  const args = [
+    ...codex.prefix,
+    'exec',
+    '--skip-git-repo-check',
+    '--sandbox',
+    'read-only',
+    '-m',
+    STUDIO_TEXT_MODEL,
+    '-c',
+    'model_reasoning_effort="high"',
+  ];
+  for (const image of opts.images ?? []) args.push('-i', path.resolve(image));
+  args.push('--output-last-message', path.resolve(temporary), '--', opts.prompt);
+
+  await mkdir(requestsRoot, { recursive: true });
+  try {
+    const result = await runChild(codex.executable, args, opts.timeoutMs ?? 300_000);
+    let text = '';
+    try {
+      text = (await readFile(temporary, 'utf8')).trim();
+    } catch {
+      /* Fall back to parsing stdout when the last-message file is missing. */
+      const lines = result.stdout.split(/\r?\n/);
+      let marker = -1;
+      for (let index = 0; index < lines.length; index++) {
+        if (/^codex\b/i.test(lines[index]?.trim() ?? '')) marker = index;
+      }
+      text = lines.slice(marker + 1).join('\n').trim();
+    }
+    if (!text) {
+      throw new Error(
+        'Codex から応答本文を取得できませんでした。利用上限に達している可能性があります。'
+      );
+    }
+    return { text, stderr: result.stderr?.trim() ? result.stderr.trim().slice(-600) : undefined };
+  } finally {
+    await rm(temporary, { force: true }).catch(() => undefined);
+  }
 }
 
 /**
@@ -291,7 +339,7 @@ export function enforceAiContract(
   ai.cache = true;
   ai.repair = STUDIO_REPAIR;
   document.ai = ai;
-  /* Gemini invents phantom asset paths (e.g. bg_ai_stage.jpg) when no upload
+  /* The copy model invents phantom asset paths (e.g. bg_ai_stage.jpg) when no upload
      exists. Layered mode then fails before image generation. Only real uploads
      may appear in assets; everything else is dropped. */
   document.assets = (request?.files ?? [])
