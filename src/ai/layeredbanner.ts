@@ -648,7 +648,18 @@ async function quietRegion(
         start = x + 1;
       }
     }
-    if (bestRun > 0) {
+    /* The same floor the gradient search below applies, and for the same reason
+       it gives there: a run narrower than this is a sliver, and squeezing the
+       lockup into a sliver is worse than letting it cross the artwork. Without
+       it this branch accepted ANY skin-free gap — one sample of the 320-wide
+       probe is eight canvas pixels — and a warm-lit interior, where the lamp
+       glow on the wall reads as skin, left nothing else. A real banner shipped
+       with 1767px of ink crushed into a 240px box, 0.14x native, type too small
+       to read; QA failed it twice and no image reached the customer. Falling
+       through here lands on the gradient search and, failing that, on the whole
+       zone — where the ink-contrast gate is what keeps the type legible. */
+    const skinFloor = Math.round(span.width * MIN_TYPE_RUN * scale);
+    if (bestRun >= skinFloor) {
       return {
         x: Math.round(bestStart / scale),
         width: Math.round(bestRun / scale),
