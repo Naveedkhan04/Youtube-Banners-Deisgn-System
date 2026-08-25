@@ -8,6 +8,7 @@ import { loadConfig } from '../config/load.js';
 import { geminiText } from '../ai/geminillm.js';
 import { resolvePlatform, type PlatformId } from '../core/platforms.js';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
+import { storeGeneratedBanner } from "./upload-mcp.js";
 
 export interface PipelineFiles {
   full: string;
@@ -25,6 +26,9 @@ export interface PipelineStatus {
   files?: PipelineFiles;
   /** Which cover was requested; the result page labels its sizes from this. */
   platform?: PlatformId;
+  /** The hosted copy of the finished banner. Null when it could not be stored. */
+  storedUrl?: string | null;
+  storedKey?: string | null;
 }
 
 interface StoredFile {
@@ -664,6 +668,17 @@ async function pipeline(id: string, status: PipelineStatus): Promise<void> {
     }
     addLog(status, `品質修正を反映して再生成します（${fixRounds}/${MAX_FIX_ROUNDS}回）。`);
     await persist(id, status);
+  }
+
+  // Store the finished banner from here, on the machine that made it, and only once the
+  // pipeline has settled — the fix rounds above rewrite these files, and uploading each
+  // round would file work that was about to be replaced.
+  if (lastFiles?.absolute.full) {
+    const stored = await storeGeneratedBanner(lastFiles.absolute.full, { jobId: id });
+    if (stored) {
+      status.storedUrl = stored.url;
+      status.storedKey = stored.key;
+    }
   }
 
   status.stage = '完了';
