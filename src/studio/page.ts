@@ -1,4 +1,5 @@
-import type { PipelineStatus } from './pipeline.js';
+import { PLATFORMS, resolvePlatform, type PlatformSpec } from '../core/platforms.js';
+import { PLATFORM_JA, type PipelineStatus } from './pipeline.js';
 
 function escapeHtml(value: string): string {
   return value
@@ -39,6 +40,30 @@ const baseStyles = `
   input:focus,textarea:focus,select:focus{border-color:var(--accent);background:#fff;box-shadow:0 0 0 4px rgba(68,51,204,.12)}
   input[type=file]{padding:8px;background:#fff}
   input[type=file]::file-selector-button{border:0;border-radius:8px;margin-right:12px;padding:7px 12px;background:#EAE8FF;color:var(--accent-deep);font-weight:700;cursor:pointer}
+  .platforms{display:grid;grid-template-columns:repeat(auto-fit,minmax(196px,1fr));gap:12px}
+  .platform{position:relative;display:block}
+  .platform input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}
+  .platform-body{display:block;height:100%;padding:14px 16px 15px;border:1.5px solid #C9CBD9;border-radius:14px;background:#FBFBFE;transition:border-color .18s ease,background .18s ease,box-shadow .18s ease}
+  .platform input:checked+.platform-body{border-color:var(--accent);background:#F2F0FF;box-shadow:0 0 0 3px rgba(68,51,204,.13)}
+  .platform input:focus-visible+.platform-body{outline:3px solid rgba(68,51,204,.34);outline-offset:2px}
+  .platform:hover .platform-body{border-color:#A9A6D8}
+  .thumb-wrap{display:flex;align-items:center;justify-content:center;height:100px;margin-bottom:10px}
+  .thumb{position:relative;border-radius:5px;background:#D9D8E9;box-shadow:inset 0 0 0 1px rgba(16,19,43,.09)}
+  .platform input:checked+.platform-body .thumb{background:#CFCCEC}
+  .thumb i{position:absolute;display:block;border-radius:2px}
+  .thumb .safe{border:1.5px solid var(--accent);background:rgba(68,51,204,.17)}
+  .thumb .ui{border:1.5px dashed #C2620A;background:rgba(255,138,0,.3)}
+  .platform-name{display:block;font-weight:750;letter-spacing:-.01em}
+  .platform-size{display:block;margin-top:2px;color:var(--accent-deep);font-size:.86rem;font-weight:700;font-variant-numeric:tabular-nums}
+  .platform-note{display:block;margin-top:6px;color:var(--muted);font-size:.82rem;line-height:1.55}
+  .platform-readout{display:grid;gap:4px;margin:14px 0 0;padding:14px 16px;border-radius:12px;background:#F2F1FA;color:#3E4259;font-size:.87rem}
+  .platform-readout b{color:var(--ink)}
+  .platform-legend{display:flex;flex-wrap:wrap;gap:14px;margin:12px 0 0;color:var(--muted);font-size:.8rem}
+  .platform-legend span{display:inline-flex;align-items:center;gap:6px}
+  .swatch{width:13px;height:13px;border-radius:3px}
+  .swatch.safe{border:1.5px solid var(--accent);background:rgba(68,51,204,.17)}
+  .swatch.ui{border:1.5px dashed #C2620A;background:rgba(255,138,0,.3)}
+  .swatch.bleed{background:#D9D8E9;box-shadow:inset 0 0 0 1px rgba(16,19,43,.09)}
   .file-kinds{display:grid;gap:8px;margin-top:12px}
   .file-row{display:grid;grid-template-columns:minmax(0,1fr) 180px;gap:12px;align-items:center;padding:10px 12px;border-radius:12px;background:#F2F1FA}
   .file-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:.9rem}
@@ -92,18 +117,117 @@ FINISH: unreviewed and undocumented is unfinished; this build ends with the fini
 -->`;
 }
 
+/**
+ * A true-to-scale thumbnail of the platform: canvas, safe zone, and any UI the
+ * app paints on top.
+ *
+ * Drawn from the spec rather than hand-drawn, so it cannot disagree with what
+ * the build actually does — and it is the fastest way to explain why X takes
+ * three words and YouTube takes a sentence. The width is fixed and the height
+ * follows the real aspect, which is exactly the comparison people need.
+ */
+const THUMB_WIDTH = 168;
+
+function platformThumb(spec: PlatformSpec): string {
+  const height = Math.round(THUMB_WIDTH / (spec.canvas.width / spec.canvas.height));
+  const scaleX = THUMB_WIDTH / spec.canvas.width;
+  const scaleY = height / spec.canvas.height;
+  const place = (
+    rect: { x: number; y: number; width: number; height: number },
+    className: string
+  ): string =>
+    `<i class="${className}" style="left:${(rect.x * scaleX).toFixed(1)}px;top:${(rect.y * scaleY).toFixed(1)}px;` +
+    `width:${(rect.width * scaleX).toFixed(1)}px;height:${(rect.height * scaleY).toFixed(1)}px"></i>`;
+  return (
+    `<span class="thumb-wrap"><span class="thumb" style="width:${THUMB_WIDTH}px;height:${height}px">` +
+    place(spec.textSafe, 'safe') +
+    spec.keepClear.map((item) => place(item.rect, 'ui')).join('') +
+    '</span></span>'
+  );
+}
+
+/** Numbers for the live readout under the picker. Words come from PLATFORM_JA. */
+function platformFacts(spec: PlatformSpec): Record<string, string> {
+  const ja = PLATFORM_JA[spec.id];
+  return {
+    name: ja.name,
+    canvas: `${spec.canvas.width}×${spec.canvas.height}`,
+    safe: `${spec.textSafe.width}×${spec.textSafe.height}`,
+    mobile: `${spec.crops.mobile.width}×${spec.crops.mobile.height}`,
+    cap: `${Math.round(spec.maxBytes / 1e6)}MB`,
+    mode:
+      spec.id === 'youtube'
+        ? 'アートワークと文字を別々に生成して合成します（文字が最も鮮明）。'
+        : '1枚の画像として一度に描きます（文字は短いほど鮮明になります）。',
+    ui:
+      spec.keepClear.length > 0
+        ? `${ja.ui ?? spec.keepClear.map((item) => item.name).join('・')}がバナーの上に重なるため、その領域は静かな背景にします。`
+        : 'アプリのUIがバナーに重なることはありません。',
+  };
+}
+
+function platformField(): string {
+  const cards = Object.values(PLATFORMS)
+    .map((spec) => {
+      const ja = PLATFORM_JA[spec.id];
+      return (
+        `<label class="platform"><input type="radio" name="platform" value="${spec.id}"${spec.id === 'youtube' ? ' checked' : ''}>` +
+        `<span class="platform-body">${platformThumb(spec)}` +
+        `<span class="platform-name">${escapeHtml(ja.name)}</span>` +
+        `<span class="platform-size">${spec.canvas.width} × ${spec.canvas.height}</span>` +
+        `<span class="platform-note">${escapeHtml(ja.note)}</span></span></label>`
+      );
+    })
+    .join('');
+  const facts = Object.fromEntries(
+    Object.values(PLATFORMS).map((spec) => [spec.id, platformFacts(spec)])
+  );
+  return (
+    '<div class="field full"><span class="label" id="platform-heading">どの媒体のバナーですか？</span>' +
+    '<span class="hint">選んだ媒体に合わせて、納品サイズ・安全表示範囲・検証用の切り取りが自動で切り替わります。</span>' +
+    `<div class="platforms" role="radiogroup" aria-labelledby="platform-heading">${cards}</div>` +
+    '<div class="platform-legend" aria-hidden="true">' +
+    '<span><i class="swatch safe"></i>安全表示範囲（文字はこの中）</span>' +
+    '<span><i class="swatch ui"></i>アプリのUIが重なる場所</span>' +
+    '<span><i class="swatch bleed"></i>外側：切り取られる可能性のある余白</span>' +
+    '</div>' +
+    '<p class="platform-readout" id="platform-readout" aria-live="polite"></p>' +
+    `<script id="platform-facts" type="application/json">${JSON.stringify(facts)}</script></div>`
+  );
+}
+
 function aiNote(): string {
-  return '<p class="ai-note">接続済みの Codex が内蔵 GPT Image 2 を呼び出し、背景・人物・図版・デザインと日本語文字のすべてを生成します。文字は専用レイヤーとして高精細に生成し、スマートフォン表示範囲へ正確に配置します。APIキーは不要です。</p>';
+  return '<p class="ai-note">フォームはコピーと設定まで自動作成します。画像は Codex CLI の GPT Image 2 が生成し、Studio が表示範囲の検証まで自動で進めます。生成には数分かかる場合があります。</p>';
 }
 
 export function studioPageHtml(): string {
-  return `${documentStart('バナースタジオ')}<main class="shell"><header class="mast"><h1>伝えたいことから、完成バナーまで。</h1><p class="intro">チャンネルの目的、掲載する言葉、参考素材をまとめてお預かりします。構成、描画、表示範囲の検証まで自動で進みます。</p></header><section class="panel" aria-labelledby="request-heading"><form id="request-form"><div class="form-grid"><div class="field"><label for="brief" id="request-heading">どんなバナーが必要ですか？</label><span class="hint">雰囲気、用途、届けたい印象を自由にお書きください。</span><textarea id="brief" name="brief" required placeholder="例：落ち着きと信頼感があり、新しい視聴者にも活動内容が一目で伝わるバナー"></textarea></div><div class="field"><label for="content">掲載したい内容</label><span class="hint">コピー、数字、実績、タグラインなどを入力してください。</span><textarea id="content" name="content" required placeholder="例：毎週金曜更新／登録者10万人／ものづくりを、もっと身近に。"></textarea></div><div class="field"><label for="channel">チャンネル名 / ブランド名</label><input id="channel" name="channel" type="text" required autocomplete="organization" placeholder="例：暮らしの工房"></div><div class="field"><label for="image-url">画像URL（任意）</label><input id="image-url" name="imageUrl" type="url" inputmode="url" placeholder="https://example.com/image.jpg"></div><div class="field full last"><label for="images">参考画像・写真</label><span class="hint">最大5点。各画像の用途を選んでください。</span><input id="images" type="file" multiple accept="image/*"><div id="file-kinds" class="file-kinds" aria-live="polite"></div></div></div><p id="form-error" class="form-error" role="alert"></p><div class="submit-row"><p class="privacy">画像と入力内容は、このパソコン内の制作フォルダーに保存されます。</p><button id="submit-button" class="primary" type="submit">作成を開始</button></div></form></section>${aiNote()}</main><script>
+  return `${documentStart('バナースタジオ')}<main class="shell"><header class="mast"><h1>伝えたいことから、完成バナーまで。</h1><p class="intro">チャンネルの目的、掲載する言葉、参考素材をまとめてお預かりします。構成、描画、表示範囲の検証まで自動で進みます。</p></header><section class="panel" aria-labelledby="request-heading"><form id="request-form"><div class="form-grid">${platformField()}<div class="field"><label for="brief" id="request-heading">どんなバナーが必要ですか？</label><span class="hint">雰囲気、用途、届けたい印象を自由にお書きください。</span><textarea id="brief" name="brief" required placeholder="例：落ち着きと信頼感があり、新しい視聴者にも活動内容が一目で伝わるバナー"></textarea></div><div class="field"><label for="content">掲載したい内容</label><span class="hint">コピー、数字、実績、タグラインなどを入力してください。</span><textarea id="content" name="content" required placeholder="例：毎週金曜更新／登録者10万人／ものづくりを、もっと身近に。"></textarea></div><div class="field"><label for="channel">チャンネル名 / ブランド名</label><input id="channel" name="channel" type="text" required autocomplete="organization" placeholder="例：暮らしの工房"></div><div class="field"><label for="image-url">画像URL（任意）</label><input id="image-url" name="imageUrl" type="url" inputmode="url" placeholder="https://example.com/image.jpg"></div><div class="field full last"><label for="images">参考画像・写真</label><span class="hint">最大5点。各画像の用途を選んでください。</span><input id="images" type="file" multiple accept="image/*"><div id="file-kinds" class="file-kinds" aria-live="polite"></div></div></div><p id="form-error" class="form-error" role="alert"></p><div class="submit-row"><p class="privacy">画像と入力内容は、このパソコン内の制作フォルダーに保存されます。</p><button id="submit-button" class="primary" type="submit">作成を開始</button></div></form></section>${aiNote()}</main><script>
   const form = document.getElementById('request-form');
   const input = document.getElementById('images');
   const kinds = document.getElementById('file-kinds');
   const errorBox = document.getElementById('form-error');
   const button = document.getElementById('submit-button');
   let selectedFiles = [];
+  const facts = JSON.parse(document.getElementById('platform-facts').textContent);
+  const readout = document.getElementById('platform-readout');
+  function selectedPlatform() {
+    return (form.querySelector('input[name="platform"]:checked') || {}).value || 'youtube';
+  }
+  function paintReadout() {
+    const f = facts[selectedPlatform()];
+    readout.replaceChildren(
+      Object.assign(document.createElement('span'), {
+        innerHTML: '<b>' + f.name + '</b>：納品 ' + f.canvas + ' ／ 安全表示範囲 ' + f.safe +
+          ' ／ スマートフォン確認 ' + f.mobile + ' ／ ファイル上限 ' + f.cap,
+      }),
+      Object.assign(document.createElement('span'), { textContent: f.mode }),
+      Object.assign(document.createElement('span'), { textContent: f.ui })
+    );
+  }
+  form.querySelectorAll('input[name="platform"]').forEach((radio) => {
+    radio.addEventListener('change', paintReadout);
+  });
+  paintReadout();
   const imageHint = input.previousElementSibling;
   if (imageHint) imageHint.textContent = '画像URLを含め最大4点。各画像の用途を選んでください。';
   const kindOptions = '<option value="person">人物写真</option><option value="reference">参考デザイン</option><option value="background">背景素材</option>';
@@ -136,7 +260,7 @@ export function studioPageHtml(): string {
         throw new Error('画像URLを含め、参考画像は合計4点までです。');
       }
       const files = await Promise.all(selectedFiles.map(async (file, index) => ({name:file.name,kind:kinds.querySelector('select[data-index="'+index+'"]')?.value || 'reference',dataBase64:await readBase64(file)})));
-      const response = await fetch('/api/request', {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({brief:form.brief.value,content:form.content.value,channel:form.channel.value,imageUrl:form.imageUrl.value,files})});
+      const response = await fetch('/api/request', {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({brief:form.brief.value,content:form.content.value,channel:form.channel.value,platform:selectedPlatform(),imageUrl:form.imageUrl.value,files})});
       const payload = await response.json().catch(() => ({}));
       if (!response.ok || !payload.id) throw new Error(payload.error || '受付に失敗しました。入力内容をご確認ください。');
       window.location.assign('/result/' + encodeURIComponent(payload.id));
@@ -165,10 +289,11 @@ export function resultPageHtml(status: PipelineStatus, id: string): string {
   let gallery = '';
   let downloads = '';
   if (status.files) {
+    const spec = resolvePlatform(status.platform ?? 'youtube');
     const full = fileUrl(id, status.files.full);
     const mobile = fileUrl(id, status.files.mobile);
     const guides = fileUrl(id, status.files.guides);
-    gallery = `<section class="gallery" aria-label="完成画像"><figure class="banner-frame"><img src="${full}" alt="完成したバナーの全体画像"><figcaption><span>バナー全体</span><span>2560 × 1440</span></figcaption></figure><figure class="banner-frame"><img src="${mobile}" alt="スマートフォン表示範囲の確認画像"><figcaption><span>スマートフォン表示</span><span>中央表示範囲</span></figcaption></figure></section>`;
+    gallery = `<section class="gallery" aria-label="完成画像"><figure class="banner-frame"><img src="${full}" alt="完成したバナーの全体画像"><figcaption><span>${escapeHtml(PLATFORM_JA[spec.id].name)}（全体）</span><span>${spec.canvas.width} × ${spec.canvas.height}</span></figcaption></figure><figure class="banner-frame"><img src="${mobile}" alt="スマートフォン表示範囲の確認画像"><figcaption><span>スマートフォン表示</span><span>${spec.crops.mobile.width} × ${spec.crops.mobile.height}</span></figcaption></figure></section>`;
     downloads = `<nav class="downloads" aria-label="ダウンロード"><a class="download" href="${full}" download>バナー全体をダウンロード</a><a class="download" href="${mobile}" download>スマートフォン版をダウンロード</a><a class="download" href="${guides}" download>表示範囲ガイドをダウンロード</a></nav>`;
   }
   return `${documentStart(`${heading}｜バナースタジオ`, refreshing)}<main class="shell"><header class="result-head"><div><p class="stage">現在の工程：${escapeHtml(status.stage)}</p><h1 class="status-title">${heading}</h1></div><a class="back" href="/">新しい依頼を作成</a></header>${error}<div class="status-grid"${error ? ' style="margin-top:20px"' : ''}><section class="status-card"><h2>制作記録</h2><ol class="log">${logItems}</ol></section><aside class="status-card"><h2>品質判定</h2>${verdict}${downloads}</aside></div>${gallery}${aiNote()}</main></body></html>`;

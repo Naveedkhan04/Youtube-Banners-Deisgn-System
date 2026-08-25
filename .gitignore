@@ -11,3 +11,4 @@ assets/fonts/*/
 Thumbs.db
 .tmp_inspect/
 studio-requests/
+output/

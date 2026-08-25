@@ -1,8 +1,12 @@
 # Handoff — YouTube Banner Design System
 
-Working state as of **2026-08-18**. Read this together with `AGENTS.md`
-(the binding contract) and `README.md` (the user-facing reference). This file
-records *where the work stands and why*, which neither of those covers.
+Read this together with `AGENTS.md` (the binding contract) and `README.md` (the
+user-facing reference). This file records *where the work stands and why*.
+
+Latest entry: **§6b, 2026-08-19**, branch `fix/safe-zone-legibility-and-layout`
+— the system now targets four platforms, not just YouTube. Sections 1–6 below
+are the older **2026-08-18** Nano Banana state and describe a different branch;
+where they conflict with `AGENTS.md`, `AGENTS.md` wins.
 
 ---
 
@@ -10,20 +14,25 @@ records *where the work stands and why*, which neither of those covers.
 
 | | |
 |---|---|
-| Branch | `fix/safe-zone-legibility-and-layout` (pushed; `main` is 3 commits behind) |
-| Working tree | clean |
-| `npm.cmd run typecheck` | passes |
-| `dist/` | built 2026-08-17 17:46, **matches** the committed `src/` |
-| Studio server | **not running** (port 8787 idle) |
-| Last live generation | 2026-08-17 18:52 (`~/.codex/generated_images/01a00ffb-…`) |
-| Last commit | `63f7cdb` — safe-zone placement, type legibility, portrait layouts |
+| Branch | `Cursor-Image-by-nanobanana` |
+| Image backend | **`cursor`** — Cursor GenerateImage (Nano Banana in-editor); Gemini image API not used |
+| Studio LLM | **Gemini** (`gemini-3.6-flash`) for YAML / analysis / QA only |
+| Codex status | usage limit until **Aug 20th, 2026 8:29 AM** — Studio must not call it |
 
-**The last commit has not been signed off by a live QA run.** Generations were
-still going at 18:52, sixteen minutes after the commit at 18:36, but nothing was
-written to `out/` (newest output there is 2026-08-13) and no verdict was
-recorded. Per `AGENTS.md`, generation/geometry/prompt changes require one live
-banner build with the full image, guide overlay and mobile crop inspected.
-That is the first outstanding task — see §7.
+### Image generation = Cursor only
+
+Gemini image free-tier quota is **0** on this key. Standing rule on this branch:
+artwork + lockup are produced with **Cursor GenerateImage**, then assembled locally.
+`ai.backend: cursor` reads layers from the job `cursor/` folder (or `YBDS_CURSOR_LAYER_DIR`).
+
+
+### Required env
+
+```powershell
+$env:GEMINI_API_KEY = "<your key from Google AI Studio>"
+npm.cmd run build
+npm.cmd run studio
+```
 
 ---
 
@@ -203,6 +212,76 @@ and balance contract.
 
 ---
 
+## 6b. Multi-platform covers — added 2026-08-19
+
+The system now targets four surfaces, not one: YouTube, Facebook page cover,
+X (Twitter) header, WhatsApp Business cover. `platform:` in a config selects
+everything geometric; nothing else in a brief changes.
+
+- **`src/core/platforms.ts` is the new source of truth** for canvas, text-safe
+  rect, padded content box, QA crops, UI keep-clear rects and byte cap.
+  `src/core/canvas.ts` is untouched and still owns YouTube — the YouTube entry
+  in the registry imports from it, so the shipping path could not regress.
+- **Folders**: `facebook-cover/`, `x-cover/`, `whatsapp-business-cover/`, each
+  with `SPEC.md` (derivation + sources + QA gate), a runnable `banner.yaml` and
+  `uploads/`. `output/` is gitignored per folder.
+- **Non-16:9 platforms.** Facebook is 2.63:1 and X is 3:1, but the image tool
+  only returns 16:9. GPT Image 2 composes in the 3840×2160 frame and the prompt
+  marks the centred delivery band (68% of frame height for FB, 59% for X); the
+  existing `fit: cover` resize performs that crop in the same single resample.
+  No new local pixel, no second resize.
+- **UI keep-clear.** FB profile photo (lower-left), X avatar (lower-left),
+  WhatsApp business logo (lower-centre) are painted *over* the cover. They are
+  in the prompt, in the reference mask and in the QA overlay.
+- **Non-YouTube platforms are `ai.mode: full` only** — layered/plate/none throw
+  an explicit error rather than deliver a YouTube-shaped image.
+- **New commands**: `ybds platforms` (live geometry) and `ybds prompt <config>`
+  (the exact GPT Image 2 brief, no job spent). Both are the cheap pre-flight
+  for any prompt or crop-geometry change.
+
+Verified offline: typecheck + build clean; all four platforms export, crop and
+overlay correctly through the real `export/output.ts` path against a synthetic
+1672×941 raster (`scripts/verify-platforms.mjs`); config aliases resolve
+(`twitter`→`x`, `FB`→`facebook`), unknown platforms are rejected, default stays
+`youtube`; the guard rejects layered/plate/none for the new platforms; and the
+YouTube brief still resolves to the hand-tuned 22–78% / 42–58% / 48% / 56%
+lockup values it had before the refactor.
+
+### Studio platform picker
+
+The form now opens with a four-card picker (`platformField()` in
+`src/studio/page.ts`). Each card carries a to-scale thumbnail drawn from the
+real spec — canvas, safe zone, and the app UI that overlaps it — so the shape
+difference is visible before anyone writes a word of copy. A live readout under
+the grid restates canvas / safe zone / mobile crop / byte cap / generation mode
+for the selected card.
+
+The choice travels the whole way through, which is the part that matters:
+
+`request.json` → `yamlPrompt()` (the copy planner is told the platform, its
+content box and its keep-clear rects, so it writes copy that fits) →
+`enforceAiContract()` (stamps `platform`, and `mode: full` for every
+non-YouTube platform, on the first pass *and* every fix round) → `qaPrompt()`
+(judges against that platform's safe zone and adds a keep-clear condition) →
+the result page's size labels.
+
+`studioMode()` is the trap to remember: Studio's `layered` path places the
+lockup by arithmetic on YouTube's canvas, so it is YouTube-only. Stamping
+`layered` on a Facebook request would fail the build minutes in, after the copy
+stage. Japanese wording lives in `PLATFORM_JA`; every number comes from the
+spec.
+
+Verified offline: `npm.cmd run verify:platforms` now also asserts the picker
+offers all four platforms and defaults to YouTube, and that a deliberately
+hostile YAML (`mode: plate`, `backend: none`, wrong `platform`) is stamped back
+to the right platform and mode for all four. The rendered page was screenshotted
+at 1280px and 420px — no overflow, cards stack, arrow keys move the selection,
+and the readout repaints on change.
+
+**Not yet done: a live GPT Image 2 build on any of the three new platforms**,
+through the CLI or through Studio. Geometry, prompt text, crops, export and the
+Studio wiring are proven; the delivered art is not.
+
 ## 7. Open items, in priority order
 
 1. **Live-verify `63f7cdb`.** One layered build, inspecting the full image, the
@@ -210,7 +289,11 @@ and balance contract.
    kana at phone size; a portrait brief produces exactly one eyebrow / one
    support line / one label row; a hero product sits centred in the band; the
    defocus under the lockup reads as atmosphere, not a rectangle.
-2. **Merge to `main`** once (1) passes. The branch is three commits ahead.
+2. **Live-verify one cover on each new platform** (§6b) — one `ybds build` per
+   folder, inspecting the full image, the guide overlay and `qa/*.mobile.jpg`.
+   X is the one to watch: 3:1 discards 41% of the generated frame, so a subject
+   composed by landscape instinct disappears entirely.
+3. **Merge to `main`** once (1) passes. The branch is three commits ahead.
 3. **Resolve the `AGENTS.md` / layered-mode drift** described in §3.
 4. **Rio/XANARIO leftovers** (`rio/`): hair-top clearance in the centred pair is
    still only ~9–12px (the hero vars were never applied to `centered`), and the
@@ -293,7 +376,9 @@ not claim success from typecheck alone.
 | `src/ai/backend.ts` | 214 | Codex CLI spawn, caching |
 | `src/config/schema.ts` | 213 | Zod schema — the YAML contract |
 | `src/ai/layouts.ts` | 146 | 8 composition archetypes; drives prompts *and* the type zone |
-| `src/core/canvas.ts` | 159 | Canvas + safe-zone geometry |
+| `src/core/canvas.ts` | 159 | YouTube canvas + safe-zone geometry |
+| `src/core/platforms.ts` | 523 | All four platforms: canvas, safe zone, crops, UI keep-clear, generation frame |
 
 Read order before touching generation: `README.md` → `fullbanner.ts` →
-`build.ts` → `canvas.ts` → `output.ts` → `studio/pipeline.ts` → `studio/page.ts`.
+`build.ts` → `platforms.ts` → `canvas.ts` → `output.ts` → `studio/pipeline.ts`
+→ `studio/page.ts`.

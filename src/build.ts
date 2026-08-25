@@ -13,7 +13,8 @@ import { getBackend } from './ai/backend.js';
 import { generateFullBanner } from './ai/fullbanner.js';
 import { generateLayeredBanner } from './ai/layeredbanner.js';
 import { composeBackgroundPrompt } from './ai/prompt.js';
-import { CANVAS, CONTENT_BOX, TEXT_SAFE } from './core/canvas.js';
+import { CANVAS, CONTENT_BOX } from './core/canvas.js';
+import { resolvePlatform, type PlatformSpec } from './core/platforms.js';
 import {
   exportBanner,
   writeQaOverlay,
@@ -23,6 +24,7 @@ import {
 
 export interface BuildResult {
   name: string;
+  platform: PlatformSpec;
   export: ExportResult;
   qaOverlay?: string;
   crops?: string[];
@@ -91,6 +93,7 @@ async function fitPlate(buf: Buffer): Promise<string> {
 /** Encode, size-check and emit the QA artefacts. Shared by both render paths. */
 async function finalize(
   banner: Banner,
+  spec: PlatformSpec,
   outDir: string,
   png: Buffer,
   safeZone: { ok: boolean; note: string },
@@ -101,7 +104,9 @@ async function finalize(
   const exported = await exportBanner(png, outPath, {
     format: banner.export.format,
     quality: banner.export.quality,
-    maxBytes: banner.export.maxBytes,
+    // The platform cap applies unless the config deliberately went lower.
+    maxBytes: banner.export.maxBytes ?? spec.maxBytes,
+    platform: spec,
   });
 
   let qaOverlay: string | undefined;
@@ -109,19 +114,29 @@ async function finalize(
   if (banner.qa.overlay) {
     qaOverlay = await writeQaOverlay(
       png,
-      path.join(outDir, 'qa', `${banner.name}.guides.jpg`)
+      path.join(outDir, 'qa', `${banner.name}.guides.jpg`),
+      spec
     );
   }
   if (banner.qa.crops) {
-    crops = await writeCrops(png, path.join(outDir, 'qa'), banner.name);
+    crops = await writeCrops(png, path.join(outDir, 'qa'), banner.name, spec);
   }
 
-  return { name: banner.name, export: exported, qaOverlay, crops, safeZone, warnings };
+  return {
+    name: banner.name,
+    platform: spec,
+    export: exported,
+    qaOverlay,
+    crops,
+    safeZone,
+    warnings,
+  };
 }
 
 /** `ai.mode: full` — GPT Image 2 supplies one complete finished raster. */
 async function buildFullBanner(
   banner: Banner,
+  spec: PlatformSpec,
   outDir: string,
   palette: Palette,
   warnings: string[]
@@ -130,7 +145,7 @@ async function buildFullBanner(
   warnings.push(...generated.warnings);
   warnings.push(
     `ai(full): every visible pixel was generated together in one complete raster through ${generated.imageModel}; ` +
-      `Codex orchestration used ${generated.agentModel}.`
+      `orchestrator ${generated.agentModel}.`
   );
 
   // Resolution normalization/export only — no local text or design element is
@@ -143,8 +158,13 @@ async function buildFullBanner(
   // put back. Upscaling straight to the delivery size and sharpening once,
   // scaled to how far we actually had to stretch, keeps every bit of the
   // detail the image tool gave us.
-  const upscale = CANVAS.width / Math.max(1, generated.sourceWidth);
-  let pipeline = sharp(generated.image).rotate().resize(CANVAS.width, CANVAS.height, {
+  //
+  // `fit: cover` also performs the delivery crop for the platforms whose
+  // canvas is not 16:9 (Facebook 2.63:1, X 3:1): the centred band of the
+  // generated raster is kept and the bleed above and below it is discarded in
+  // the same single resample. Crop + resize only — no design pixel is added.
+  const upscale = spec.canvas.width / Math.max(1, generated.sourceWidth);
+  let pipeline = sharp(generated.image).rotate().resize(spec.canvas.width, spec.canvas.height, {
     fit: 'cover',
     position: 'centre',
     kernel: sharp.kernel.lanczos3,
@@ -157,8 +177,8 @@ async function buildFullBanner(
     warnings.push(
       `ai(full): the image tool returned ${generated.sourceWidth}x${generated.sourceHeight}, ` +
         `so the canvas is a ${upscale.toFixed(2)}x enlargement — the mobile crop carries about ` +
-        `${Math.round(generated.sourceWidth * (TEXT_SAFE.width / CANVAS.width))}px of real detail. ` +
-        `Use mode: layered for 1:1 typography.`
+        `${Math.round(generated.sourceWidth * (spec.crops.mobile.width / spec.canvas.width))}px of real detail. ` +
+        `${spec.id === 'youtube' ? 'Use mode: layered for 1:1 typography.' : 'Keep type heavy so it survives the enlargement.'}`
     );
   }
   const image = await pipeline.png({ compressionLevel: 9, palette: false }).toBuffer();
@@ -171,7 +191,7 @@ async function buildFullBanner(
       'complete-raster mode: pixel bounds cannot distinguish artwork from text; ' +
       'the exact mobile crop must pass Studio visual QA',
   };
-  return finalize(banner, outDir, image, safeZone, warnings);
+  return finalize(banner, spec, outDir, image, safeZone, warnings);
 }
 
 /**
@@ -183,6 +203,7 @@ async function buildFullBanner(
  */
 async function buildLayeredBanner(
   banner: Banner,
+  spec: PlatformSpec,
   outDir: string,
   palette: Palette,
   warnings: string[]
@@ -197,7 +218,7 @@ async function buildLayeredBanner(
   warnings.push(...generated.warnings);
   warnings.push(
     `ai(layered): artwork and typography generated through ${generated.imageModel}; ` +
-      `Codex orchestration used ${generated.agentModel}.`
+      `orchestrator ${generated.agentModel}.`
   );
 
   // Placement is arithmetic, so the safe-zone answer is measured, not inferred
@@ -216,6 +237,7 @@ async function buildLayeredBanner(
 
   return finalize(
     banner,
+    spec,
     outDir,
     generated.image,
     inside
@@ -239,18 +261,32 @@ export async function buildBanner(
 ): Promise<BuildResult> {
   const warnings: string[] = [];
   const palette = resolvePalette(banner);
+  const spec = resolvePlatform(banner.platform);
 
   // Full mode short-circuits the whole local design system. GPT Image 2 paints
   // every pixel, including the Japanese typography and uploaded references.
   if (banner.ai.backend !== 'none' && banner.ai.mode === 'full') {
-    return buildFullBanner(banner, outDir, palette, warnings);
+    return buildFullBanner(banner, spec, outDir, palette, warnings);
+  }
+
+  // Everything below this line renders through the local 2560x1440 Chromium
+  // document: the templates, the CSS geometry and the layered lockup placement
+  // are all built on YouTube's canvas. Rendering another platform through them
+  // would silently deliver a YouTube-shaped image cropped to the wrong box, so
+  // it fails loudly instead.
+  if (spec.id !== 'youtube') {
+    throw new Error(
+      `${spec.label} requires ai.mode: full. Modes layered/plate and ai.backend: none ` +
+        `render through the local ${CANVAS.width}x${CANVAS.height} YouTube template canvas, ` +
+        `which cannot produce a ${spec.canvas.width}x${spec.canvas.height} cover.`
+    );
   }
 
   // Layered mode: still every pixel from GPT Image 2, but artwork and
   // typography are generated separately so the type is delivered at ~1:1
   // instead of being enlarged with the rest of the raster.
   if (banner.ai.backend !== 'none' && banner.ai.mode === 'layered') {
-    return buildLayeredBanner(banner, outDir, palette, warnings);
+    return buildLayeredBanner(banner, spec, outDir, palette, warnings);
   }
 
   const template = getTemplate(banner.template);
@@ -354,5 +390,5 @@ export async function buildBanner(
 
   const rendered = await rasterizeWithReport(html);
 
-  return finalize(banner, outDir, rendered.png, rendered.layout, warnings);
+  return finalize(banner, spec, outDir, rendered.png, rendered.layout, warnings);
 }

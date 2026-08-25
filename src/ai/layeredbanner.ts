@@ -30,7 +30,9 @@ import { existsSync } from 'node:fs';
 import { mkdir, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import sharp from 'sharp';
-import { runCodex, resolveAgentModel } from './fullbanner.js';
+import { resolveAgentModel } from './fullbanner.js';
+import { runImageJob } from './imagejob.js';
+import { JAPANESE_CASTING_RULE } from './casting.js';
 import { CANVAS, CONTENT_BOX, TEXT_SAFE } from '../core/canvas.js';
 import type { Palette } from '../core/tokens.js';
 import type { Banner } from '../config/schema.js';
@@ -174,7 +176,7 @@ const RAW_OUTPUT_RULE = [
   'The runtime performs exactly one high-quality resize. A raster you have already stretched arrives permanently softer.',
 ].join('\n');
 
-function artworkPrompt(input: LayeredBannerInput, outputPath: string, layout: BannerLayout): string {
+function artworkPrompt(input: LayeredBannerInput, _outputPath: string, layout: BannerLayout): string {
   const { banner, palette } = input;
   const bandTop = Math.round((TEXT_SAFE.y / CANVAS.height) * 100);
   const bandBottom = Math.round(
@@ -182,20 +184,21 @@ function artworkPrompt(input: LayeredBannerInput, outputPath: string, layout: Ba
   );
 
   return [
-    'Use the $imagegen skill and its built-in image_gen tool.',
-    'Do not use an API, API key, SDK, curl, HTML, CSS, SVG or any local drawing script. The raster must come from the image tool.',
-    'Do not run Codex with gpt-2.0 or gpt-image-2 as the agent model. You are the orchestration agent; invoke the built-in image tool.',
+    'Generate exactly one opaque PNG image with the built-in image model.',
+    'Do not use SVG, HTML, CSS, or any local drawing script. The raster must come from the image model.',
     '',
     'Use case: ads-marketing',
     'Asset type: the ARTWORK LAYER of a premium YouTube channel banner.',
-    'Output: a 3:2 landscape frame at the LARGEST size the built-in image tool can natively produce (1536x1024), opaque PNG.',
+    'Output: a 3:2 landscape frame at the largest native size available (prefer ~1536x1024 or higher), opaque PNG.',
     'IMPORTANT FRAMING NOTE: the banner is 16:9, so the top and bottom of your 3:2 frame WILL be trimmed. Compose with that headroom deliberately — it is what lets the delivery step place the subject correctly — and keep nothing essential in the top or bottom eighth.',
     RAW_OUTPUT_RULE,
     qualityDirection(banner.ai.quality),
     '',
     'ART DIRECTION:',
     banner.ai.prompt?.trim() ||
-      'An original premium campaign visual with a single confident idea, sophisticated lighting and real depth.',
+      'An original premium Japanese campaign visual with a single confident idea, sophisticated lighting and real depth.',
+    '',
+    ...JAPANESE_CASTING_RULE,
     '',
     ...assetBrief(banner),
     '',
@@ -212,9 +215,10 @@ function artworkPrompt(input: LayeredBannerInput, outputPath: string, layout: Ba
     `Inside that band, the ${zoneWords(layout.zone)} must stay calm, even and low-contrast — no busy detail, no hard edges, no bright highlights — because the typography is placed there. The rest of the band belongs to the composition above.`,
     `REQUIRED DEFOCUS UNDER THE TYPE: render that ${zoneWords(layout.zone)} of the band with a genuine shallow-depth-of-field softening of roughly 10% to 20% strength — about 10% where the ground is already simple (sky, still water, plain wall, deep shade) and up to 20% wherever it carries busy detail (foliage, fields, fabric, architecture, crowds). This is a gentle optical veil that dissolves distracting micro-detail and settles the tone so type can sit on it; the scene must remain clearly recognisable through it, never smeared into mush.`,
     'Let that softening fall off gradually as real lens blur does. There must be no visible rectangle, band edge, seam, halo or rim marking where it begins — a viewer should not be able to point at the boundary. Never soften the whole frame, and never soften the hero subject itself.',
-    'If the composition includes a person, their FACE must sit completely inside that band — head, eyes and jaw all between those two percentages, not above them. The body may run out of the band below; the face may not run out above it.',
-    'This is the single most common failure: a portrait composed for the full canvas puts the head near the top, and the phone crop then shows only a torso. Compose the face for the band first, then build the rest of the frame around it.',
-    'Concretely: frame any person from mid-chest up, with the EYE LINE at roughly 45% of the frame height and clear headroom above the hair. Do not crown the head against the top edge.',
+    'If the composition includes a person, their ENTIRE HEAD must sit completely inside that band — the top of the hair, both ears, the forehead, the whole jaw and the chin, all between those two percentages, with visible margin above the hair and below the chin. The body may run out of the band below; no part of the head may run out above it. Eyes and mouth being inside while the top of the hair is cut is still a failure.',
+    'This is the single most common failure: a portrait composed by normal photographic instinct puts the head in the upper third, and the phone crop then shows only a torso, or slices the forehead.',
+    'CONCRETE HEAD PLACEMENT — use these numbers, they are not approximate: put the CENTRE OF THE HEAD (the eye/nose line) at 48% of your frame height, i.e. essentially the vertical middle of the frame, and keep the whole head no taller than about a quarter of the frame height. Framing the head any higher than 42% of frame height cannot be corrected later and will ship with the head cut.',
+    'That means composing LOWER and WIDER than a normal portrait: the head belongs at mid-frame with the chest and shoulders below it, not the head high with the chest at mid-frame. If your instinct says the composition now looks bottom-heavy, that instinct is wrong for this format — the area above the head is croppable and is supposed to be lost.',
     `THE SAME RULE GOVERNS A PRODUCT OR OBJECT HERO — and this is the second most common failure: a bowl, bottle, jar, plate, box or package photographed resting on a surface lands in the lower third of the frame by pure photographic instinct, and the phone crop then shows NONE of it, because everything below ${bandBottom}% is discarded.`,
     `Concretely: the hero object's ENTIRE silhouette — lid/rim/top, body and base together — must sit between ${bandTop}% and ${bandBottom}% of the frame height, with its vertical CENTRE at roughly 50% and clear margin above and below it inside the band. Keep its total height to about a quarter of the frame height or less so that margin genuinely exists.`,
     'To make that look natural rather than floating, raise the camera and the supporting surface — table, plinth, counter, tray, terrain horizon — up to the middle of the frame, or shoot the object level or slightly from below, so it rests at mid-frame by construction. Anything that remains in the lower third must be croppable decoration only (grass, petals, cloth, blurred foreground), never the hero object.',
@@ -224,10 +228,6 @@ function artworkPrompt(input: LayeredBannerInput, outputPath: string, layout: Ba
     'A TV shows the entire image, so everything outside that centre band is part of the design, not padding. Dead space, an empty gradient or a plain vignette reads as an unfinished banner.',
     'Fill it at full bleed with the same world: extend the environment, structures, terrain or set; carry the lighting, atmosphere, particles, depth haze and reflections; add supporting graphic elements from the same design language (fine linework, data motifs, geometric accents, texture) sized for a large screen.',
     'Keep that outer material lower in contrast than the centre band so it supports the focal idea instead of competing with it, and make sure nothing there is essential — it is all croppable.',
-    '',
-    `Copy the final PNG to this exact path: ${outputPath}`,
-    'The file must exist before finishing. Do not modify any other project file.',
-    'Final response: output only the saved absolute PNG path.',
   ].join('\n');
 }
 
@@ -285,7 +285,7 @@ function linearise(value: number): number {
 
 function lockupPrompt(
   input: LayeredBannerInput,
-  outputPath: string,
+  _outputPath: string,
   ground: number,
   layout: BannerLayout
 ): string {
@@ -295,12 +295,12 @@ function lockupPrompt(
   const darkGround = ground < 0.5;
 
   return [
-    'Use the $imagegen skill and its built-in image_gen tool.',
-    'Do not use an API, API key, SDK, curl, HTML, CSS, SVG or any local drawing script. The raster must come from the image tool.',
+    'Generate exactly one opaque PNG image with the built-in image model.',
+    'Do not use SVG, HTML, CSS, or any local drawing script. The raster must come from the image model.',
     '',
     'Asset type: the TYPOGRAPHY LAYER of a premium YouTube channel banner.',
     'Image 1 is the finished artwork this typography will sit on. Match its art direction, mood and tonality, and choose type colours that read cleanly against it.',
-    'Output: wide landscape at the LARGEST size the built-in image tool can natively produce, opaque PNG.',
+    'Output: wide landscape at the largest native size available, opaque PNG.',
     RAW_OUTPUT_RULE,
     qualityDirection(banner.ai.quality),
     '',
@@ -349,16 +349,6 @@ function lockupPrompt(
     ...(copy.length ? copy.map((line) => `- ${line}`) : []),
     'ASCII quotation marks, field names, equals signs and bullets above are contract syntax only and must never appear in the image.',
     'Nothing else may appear: no watermark, signature, mockup frame, browser chrome, lorem ipsum or unrequested decorative text.',
-    '',
-    'SELF-QA:',
-    'After generating, inspect the image at full resolution with view_image. Check every Japanese character against the contract and confirm the background is still one flat colour.',
-    banner.ai.repair > 0
-      ? `If a character is wrong, missing, duplicated or blurry, or the background picked up any texture or gradient, regenerate. At most ${banner.ai.repair} correction round(s).`
-      : 'Do not run a correction round.',
-    '',
-    `Copy the final PNG to this exact path: ${outputPath}`,
-    'The file must exist before finishing. Do not modify any other project file.',
-    'Final response: output only the saved absolute PNG path.',
   ].join('\n');
 }
 
@@ -718,7 +708,7 @@ export async function assembleBanner(
   artwork: Buffer,
   lockup: KeyedLockup,
   zone: TypeZone = 'wide'
-): Promise<{ image: Buffer; box: PlacedBox }> {
+): Promise<{ image: Buffer; box: PlacedBox; framingWarning?: string }> {
   const source = sharp(artwork).rotate();
   const meta = await source.metadata();
   const sourceWidth = meta.width ?? CANVAS.width;
@@ -733,12 +723,27 @@ export async function assembleBanner(
   const scaledHeight = Math.round((sourceHeight / sourceWidth) * CANVAS.width);
   const slack = Math.max(0, scaledHeight - CANVAS.height);
   let cropTop = Math.round(slack / 2);
+  let framingWarning: string | undefined;
   if (slack > 0) {
     const face = await faceCentre(artwork);
     if (face !== null) {
       // Put the face a little above the band's centre so the body reads below.
       const target = TEXT_SAFE.y + TEXT_SAFE.height * 0.42;
-      cropTop = Math.min(slack, Math.max(0, Math.round(face * scaledHeight - target)));
+      const wanted = Math.round(face * scaledHeight - target);
+      cropTop = Math.min(slack, Math.max(0, wanted));
+      /* The window can only slide within `slack`. When the artwork frames the
+         head too high, `wanted` goes negative, clamps to 0, and the head ships
+         cut with nothing reporting it — which is exactly how a banner with the
+         head at ~35% of canvas height passed. Surface the shortfall so QA can
+         demand a recomposed artwork instead of silently accepting it. */
+      if (wanted < 0 || wanted > slack) {
+        const facePct = Math.round(face * 100);
+        const landedPct = Math.round(((face * scaledHeight - cropTop) / CANVAS.height) * 100);
+        framingWarning =
+          `the artwork framed the face at ${facePct}% of its own height, outside the ` +
+          `${Math.round((target / scaledHeight) * 100)}%-${Math.round(((target + slack) / scaledHeight) * 100)}% window that vertical re-framing can correct; ` +
+          `the face landed at ${landedPct}% of canvas height instead of the ~48% the safe band needs`;
+      }
     }
   }
 
@@ -784,7 +789,7 @@ export async function assembleBanner(
     .png({ compressionLevel: 9, palette: false })
     .toBuffer();
 
-  return { image, box: { x: left, y: top, width, height } };
+  return { image, box: { x: left, y: top, width, height }, framingWarning };
 }
 
 /* ---------------------------------- job ---------------------------------- */
@@ -797,7 +802,7 @@ async function jobKey(input: LayeredBannerInput): Promise<string> {
        new rules look like they simply did not work. v2 = centre-band product
        placement, 10-20% defocus under the type, supporting product angles.
        v3 = person-aware layout pool, no-duplicate-copy rule, edge despill. */
-    .update('layered-artwork-plus-keyed-lockup-v3')
+    .update('layered-artwork-plus-keyed-lockup-v5-codex-gpt-image-2')
     .update('\0')
     .update(JSON.stringify(input.banner.content))
     .update('\0')
@@ -806,6 +811,8 @@ async function jobKey(input: LayeredBannerInput): Promise<string> {
     .update(JSON.stringify(input.palette))
     .update('\0')
     .update(input.banner.ai.quality)
+    .update('\0')
+    .update(input.banner.ai.backend)
     .update('\0')
     .update(String(input.banner.ai.repair));
 
@@ -857,9 +864,13 @@ export async function generateLayeredBanner(
     : path.join(JOB_ROOT, `job-${randomUUID()}`);
   const artworkPath = path.join(dir, ARTWORK_FILE);
   const lockupPath = path.join(dir, LOCKUP_FILE);
+  const backend = 'headless' as const;
   const agent = resolveAgentModel();
   const warnings: string[] = [];
+  const imageModel = 'gpt-image-2' as const;
+  let agentModel = agent.model;
   if (agent.warning) warnings.push(`ai(layered): ${agent.warning}.`);
+  warnings.push('ai(layered): image backend "headless" (Codex CLI + GPT Image 2).');
 
   /* One composition archetype per banner, derived from the same key the cache
      uses: a given brief always renders the same way, but different briefs
@@ -883,16 +894,21 @@ export async function generateLayeredBanner(
         .slice(0, MAX_USER_REFERENCES)
         .map((asset) => asset.path)
         .filter((file) => existsSync(file));
-      const ok = await runCodex(
-        artworkPrompt(input, artworkPath, layout),
-        references,
-        agent.model,
-        artworkPath,
-        // Scene generation is tool-driving; medium keeps it minutes faster.
-        'medium'
-      );
-      if (!ok || !existsSync(artworkPath)) {
-        warnings.push('the artwork layer was not generated (no raster reached the job directory).');
+      const job = await runImageJob({
+        backend,
+        prompt: artworkPrompt(input, artworkPath, layout),
+        imagePaths: references,
+        outputPath: artworkPath,
+        effort: 'medium',
+        agentModel: agent.model,
+      });
+      agentModel = job.agentModel;
+      if (!job.ok || !existsSync(artworkPath)) {
+        warnings.push(
+          job.error
+            ? `the artwork layer failed: ${job.error}`
+            : 'the artwork layer was not generated (no raster reached the job directory).'
+        );
         throw new Error(failureMessage('artwork', warnings));
       }
     }
@@ -916,14 +932,20 @@ export async function generateLayeredBanner(
     const attempts = Math.max(LOCKUP_GATE_ATTEMPTS, 1 + Math.max(0, input.banner.ai.repair));
     for (let attempt = 0; attempt < attempts && !keyed; attempt++) {
       if (!existsSync(lockupPath)) {
-        const ok = await runCodex(
-          lockupPrompt(input, lockupPath, ground, layout),
-          [artworkPath],
-          agent.model,
-          lockupPath
-        );
-        if (!ok || !existsSync(lockupPath)) {
-          warnings.push('the typography layer was not generated (no raster reached the job directory).');
+        const job = await runImageJob({
+          backend,
+          prompt: lockupPrompt(input, lockupPath, ground, layout),
+          imagePaths: [artworkPath],
+          outputPath: lockupPath,
+          agentModel: agent.model,
+        });
+        agentModel = job.agentModel;
+        if (!job.ok || !existsSync(lockupPath)) {
+          warnings.push(
+            job.error
+              ? `the typography layer failed: ${job.error}`
+              : 'the typography layer was not generated (no raster reached the job directory).'
+          );
           throw new Error(failureMessage('typography', warnings));
         }
       }
@@ -966,14 +988,19 @@ export async function generateLayeredBanner(
       throw new Error(failureMessage('typography', warnings));
     }
 
-    const { image, box } = await assembleBanner(await readFile(artworkPath), keyed, layout.zone);
-    if (cached) warnings.push('ai(layered): reused the cached GPT layers.');
+    const { image, box, framingWarning } = await assembleBanner(
+      await readFile(artworkPath),
+      keyed,
+      layout.zone
+    );
+    if (framingWarning) warnings.push(`ai(layered): ${framingWarning}.`);
+    if (cached) warnings.push('ai(layered): reused the cached image layers.');
 
     return {
       image,
       cached,
-      imageModel: 'gpt-image-2',
-      agentModel: agent.model,
+      imageModel,
+      agentModel,
       lockupBox: box,
       lockupSource: { width: keyed.width, height: keyed.height },
       warnings,

@@ -7,6 +7,7 @@ import { writeFile, mkdir } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { Command } from 'commander';
+import { loadLocalEnv } from './config/loadenv.js';
 import { loadConfig } from './config/load.js';
 import { buildBanner } from './build.js';
 import { closeBrowser, fontStatus } from './core/render.js';
@@ -14,6 +15,9 @@ import { TEMPLATES } from './templates/index.js';
 import { PALETTES } from './core/tokens.js';
 import { FONT_REGISTRY } from './core/fonts.js';
 import { CANVAS, TEXT_SAFE, SAFE_ZONES } from './core/canvas.js';
+import { PLATFORMS, planGenerationFrame, resolvePlatform } from './core/platforms.js';
+
+loadLocalEnv();
 
 const program = new Command();
 
@@ -62,7 +66,15 @@ program
         }
       }
 
-      console.log(`Rendering ${selected.length} banner(s) at ${CANVAS.width}x${CANVAS.height}\n`);
+      const sizes = [
+        ...new Set(
+          selected.map((banner) => {
+            const spec = resolvePlatform(banner.platform);
+            return `${spec.label} ${spec.canvas.width}x${spec.canvas.height}`;
+          })
+        ),
+      ];
+      console.log(`Rendering ${selected.length} banner(s) — ${sizes.join(', ')}\n`);
 
       let failures = 0;
       for (const banner of selected) {
@@ -74,7 +86,7 @@ program
           banner.ai.backend !== 'none' && banner.ai.mode === 'full'
             ? 'GPT Image 2 single complete raster'
             : banner.template;
-        process.stdout.write(`  ${banner.name} (${how}) ... `);
+        process.stdout.write(`  ${banner.name} [${banner.platform}] (${how}) ... `);
         try {
           const result = await buildBanner(banner, targetDir);
           const mb = (result.export.bytes / 1e6).toFixed(2);
@@ -119,6 +131,8 @@ const STARTER = `# YouTube Banner Design System — starter config
 # local text layer. Set ai.mode: plate to use the local templates below.
 
 name: my-channel-banner
+platform: youtube          # youtube | facebook | x | whatsapp — see \`ybds platforms\`
+                           # (non-YouTube platforms are ai.mode: full only)
 template: spotlight        # spotlight | centered | split | showcase | editorial
 palette: midnight          # midnight | ember | aurora | royal | mono | editorial
 
@@ -156,7 +170,7 @@ effects:
 
 # AI. backend: none gives a fully local render.
 ai:
-  backend: headless        # headless = logged-in Codex CLI; none = local only
+  backend: headless        # headless = Codex CLI + GPT Image 2; none = local
   mode: full               # full = GPT Image 2 paints the complete banner
   quality: high
   cache: true
@@ -207,6 +221,70 @@ program
   });
 
 program
+  .command('prompt')
+  .argument('<config>', 'path to a .yaml / .yml / .json banner config')
+  .option('--only <name>', 'print just one named banner from a batch config')
+  .description('Print the exact GPT Image 2 brief without running a job')
+  .action(async (configPath: string, opts) => {
+    try {
+      const { banners } = await loadConfig(configPath);
+      const selected = opts.only
+        ? banners.filter((b) => b.name === opts.only)
+        : banners;
+      const { previewGenerationPrompt } = await import('./ai/fullbanner.js');
+      const { PALETTES: palettes } = await import('./core/tokens.js');
+      for (const banner of selected) {
+        const palette =
+          typeof banner.palette === 'string'
+            ? palettes[banner.palette]
+            : banner.palette;
+        if (!palette) {
+          throw new Error(`Unknown palette "${String(banner.palette)}"`);
+        }
+        console.log(`\n===== ${banner.name} [${banner.platform}] =====\n`);
+        console.log(previewGenerationPrompt({ banner, palette }));
+      }
+    } catch (err) {
+      console.error(err instanceof Error ? err.message : String(err));
+      process.exitCode = 1;
+    }
+  });
+
+program
+  .command('platforms')
+  .description('List platform canvases, safe zones and QA crops')
+  .action(() => {
+    for (const spec of Object.values(PLATFORMS)) {
+      const plan = planGenerationFrame(spec);
+      console.log(`\n${spec.label}  (platform: ${spec.id})`);
+      console.log(`  canvas      ${spec.canvas.width}x${spec.canvas.height}`);
+      console.log(
+        `  text safe   ${spec.textSafe.width}x${spec.textSafe.height} at (${spec.textSafe.x}, ${spec.textSafe.y})`
+      );
+      console.log(
+        `  content     ${spec.contentBox.width}x${spec.contentBox.height} at (${spec.contentBox.x}, ${spec.contentBox.y})`
+      );
+      for (const [name, r] of Object.entries(spec.crops)) {
+        console.log(
+          `  crop ${name.padEnd(11)}${r.width}x${r.height} at (${r.x}, ${r.y})`
+        );
+      }
+      for (const item of spec.keepClear) {
+        console.log(
+          `  ui ${item.name.padEnd(15)}${item.rect.width}x${item.rect.height} at (${item.rect.x}, ${item.rect.y})`
+        );
+      }
+      console.log(`  max upload  ${(spec.maxBytes / 1e6).toFixed(0)} MB`);
+      console.log(
+        `  generation  ${plan.frame.width}x${plan.frame.height} frame, ` +
+          `delivery band ${plan.delivery.width}x${plan.delivery.height} at (${plan.delivery.x}, ${plan.delivery.y})`
+      );
+      for (const note of spec.display) console.log(`  note        ${note}`);
+    }
+    console.log();
+  });
+
+program
   .command('palettes')
   .description('List available palettes')
   .action(() => {
@@ -225,7 +303,7 @@ program
   .command('doctor')
   .description('Check fonts, headless image generation and canvas geometry')
   .action(async () => {
-    console.log('\nCanvas');
+    console.log('\nCanvas (YouTube — the local template canvas)');
     console.log(`  upload      ${CANVAS.width}x${CANVAS.height}`);
     console.log(
       `  text safe   ${TEXT_SAFE.width}x${TEXT_SAFE.height} at (${TEXT_SAFE.x}, ${TEXT_SAFE.y})`
@@ -233,6 +311,15 @@ program
     console.log(
       `  tablet      ${SAFE_ZONES.tablet.width}x${SAFE_ZONES.tablet.height} at (${SAFE_ZONES.tablet.x}, ${SAFE_ZONES.tablet.y})`
     );
+
+    console.log('\nPlatforms (run `ybds platforms` for the full geometry)');
+    for (const spec of Object.values(PLATFORMS)) {
+      console.log(
+        `  ${spec.id.padEnd(9)} ${String(`${spec.canvas.width}x${spec.canvas.height}`).padEnd(12)}` +
+          `safe ${spec.textSafe.width}x${spec.textSafe.height}` +
+          `${spec.id === 'youtube' ? '' : '   (ai.mode: full only)'}`
+      );
+    }
 
     const { missing } = await fontStatus();
     console.log('\nFonts');
@@ -259,18 +346,18 @@ program
     }
     console.log(`  ${cutout}`);
 
-    console.log('\nHeadless GPT generation');
+    console.log('\nImage generation backends');
     {
       const { resolveCodex } = await import('./ai/backend.js');
       const codex = resolveCodex();
       console.log(
-        `  codex   ${codex ? 'CLI found — calls built-in GPT Image 2; no API key' : 'CLI not on PATH'}`
+        `  default backend  headless (override with ai.backend: none for a local render)`
       );
       console.log(
-        `  image   gpt-image-2 (built-in image-generation tool)`
+        `  headless/codex   ${codex ? 'CLI found' : 'CLI not on PATH'} — gpt-image-2 via the Codex built-in image tool`
       );
       console.log(
-        `  agent   ${process.env.YBDS_HEADLESS_AGENT_MODEL ?? 'gpt-5.6-sol'} (internal tool orchestrator)`
+        `  agent (codex)    ${process.env.YBDS_HEADLESS_AGENT_MODEL ?? 'gpt-5.6-sol'}`
       );
     }
 

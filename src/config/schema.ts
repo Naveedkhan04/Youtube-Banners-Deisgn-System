@@ -8,8 +8,29 @@
 
 import { z } from 'zod';
 import { PALETTES } from '../core/tokens.js';
+import { PLATFORM_IDS, normalizePlatform } from '../core/platforms.js';
 
 const paletteNames = Object.keys(PALETTES) as [string, ...string[]];
+const platformNames = PLATFORM_IDS as [string, ...string[]];
+
+/**
+ * Which cover we are making. Everything downstream — canvas, safe zone, QA
+ * crops, byte cap, prompt geometry — is derived from this one field, so a
+ * config never repeats a platform's numbers.
+ *
+ * Aliases are accepted because `twitter`, `fb` and `whatsapp-business` are
+ * what people actually write; they normalise before the enum sees them.
+ */
+export const PlatformSchema = z
+  .preprocess((value) => {
+    if (typeof value !== 'string') return value;
+    return normalizePlatform(value) ?? value.trim().toLowerCase();
+  }, z.enum(platformNames, {
+    errorMap: () => ({
+      message: `platform must be one of: ${PLATFORM_IDS.join(', ')} (aliases: twitter, fb, yt, whatsapp-business)`,
+    }),
+  }))
+  .default('youtube');
 
 export const AssetRoleSchema = z.enum([
   'person',
@@ -98,8 +119,12 @@ export const ContentSchema = z.object({
 export const ExportSchema = z.object({
   format: z.enum(['jpg', 'png']).default('jpg'),
   quality: z.number().min(1).max(100).default(98),
-  /** YouTube's hard cap. Lower it if you want a smaller upload. */
-  maxBytes: z.number().int().positive().default(6 * 1024 * 1024),
+  /**
+   * Upload ceiling. Left undefined on purpose: each platform has its own cap
+   * (YouTube 6 MB, Facebook 4 MB, X 2 MB, WhatsApp 5 MB) and a default here
+   * would silently override it. Set it only to go *below* the platform cap.
+   */
+  maxBytes: z.number().int().positive().optional(),
 });
 
 export const FontsSchema = z.object({
@@ -108,12 +133,15 @@ export const FontsSchema = z.object({
 });
 
 export const AiSchema = z.object({
-  /** Headless Codex + its built-in image tool, or a fully local render. */
+  /**
+   * `headless` — logged-in Codex CLI + GPT Image 2 (no API key).
+   * `none`     — fully local render / CSS mesh.
+   */
   backend: z.enum(['none', 'headless']).default('headless'),
   /**
-   * `full`  — GPT designs the whole banner: artwork, copy, layout and type.
-   *           The template, palette and effect stack are advisory only.
-   * `plate` — GPT paints the background; a local template sets the type.
+   * `full`    — one complete raster (artwork + Japanese type together).
+   * `layered` — artwork + typography as two rasters, assembled locally.
+   * `plate`   — AI paints the background; a local template sets the type.
    */
   mode: z.enum(['full', 'layered', 'plate']).default('full'),
   /**
@@ -143,6 +171,8 @@ export const QaSchema = z.object({
 
 export const BannerSchema = z.object({
   name: z.string().default('banner'),
+  /** youtube | facebook | x | whatsapp — decides canvas, safe zone and QA. */
+  platform: PlatformSchema,
   template: z.string().default('spotlight'),
   palette: z
     .union([z.enum(paletteNames), PaletteOverrideSchema])

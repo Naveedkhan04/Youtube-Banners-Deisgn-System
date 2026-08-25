@@ -1,0 +1,49 @@
+# WhatsApp Business cover — 1920x1080.
+#
+# Build:
+#   npm.cmd run ybds -- build whatsapp-business-cover\banner.yaml --qa -o whatsapp-business-cover\output
+#
+# One complete GPT Image 2 raster: background, subject, design elements and
+# every Japanese character together. Geometry, safe zone, QA crops and the 5 MB
+# cap all come from `platform: whatsapp` — never restate them here.
+#
+# The circular business logo covers the lower centre of this cover, so the
+# lockup sits above the lower third. Read SPEC.md first.
+
+name: whatsapp-business-cover
+platform: whatsapp
+palette: midnight
+
+content:
+  eyebrow: WhatsAppでお問い合わせ
+  headline: ご相談は、チャットで。
+  subheadline: 平日9時から18時、担当者が直接お答えします。
+  cta: メッセージを送る
+
+# Drop reference images in ./uploads and list them here (max 4 in full mode —
+# one GPT Image 2 input is reserved for the safe-zone guide).
+assets: []
+  # - path: ./whatsapp-business-cover/uploads/storefront.jpg
+  #   role: background
+
+ai:
+  backend: headless
+  mode: full          # required — every non-YouTube platform is full-mode only
+  quality: high
+  cache: true
+  repair: 2
+  prompt: >
+    A warm, approachable brand cover for a Japanese retail business. Soft
+    daylight in a clean contemporary shop interior, natural wood and deep green,
+    shallow depth of field behind the copy. Friendly rather than corporate, but
+    still premium. The lower centre stays quiet and uncluttered — the circular
+    business logo is drawn on top of it. Heavy, confident type weights that
+    survive aggressive compression. Photographic realism.
+
+export:
+  format: jpg
+  quality: 98
+
+qa:
+  overlay: true
+  crops: true

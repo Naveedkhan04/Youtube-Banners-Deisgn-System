@@ -3,8 +3,12 @@ import { randomBytes } from 'node:crypto';
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { loadLocalEnv } from '../config/loadenv.js';
 import { runPipeline, readStatus, type PipelineStatus } from './pipeline.js';
+import { normalizePlatform, type PlatformId } from '../core/platforms.js';
 import { resultPageHtml, studioPageHtml } from './page.js';
+
+loadLocalEnv();
 
 const HOST = '127.0.0.1';
 const PORT = 8787;
@@ -30,6 +34,7 @@ interface RequestBody {
   brief: string;
   content: string;
   channel: string;
+  platform: PlatformId;
   imageUrl?: string;
   files?: IncomingFile[];
 }
@@ -76,6 +81,15 @@ function parseRequest(raw: string): RequestBody {
   for (const key of ['brief', 'content', 'channel'] as const) {
     if (typeof candidate[key] !== 'string' || !candidate[key].trim()) throw new HttpError(400, 'バナーの要望、掲載内容、チャンネル名はすべて入力してください。');
   }
+  // Absent means the default cover, not an error — an older client or a
+  // scripted POST should still work.
+  const platform =
+    candidate.platform === undefined || candidate.platform === ''
+      ? 'youtube'
+      : typeof candidate.platform === 'string'
+        ? normalizePlatform(candidate.platform)
+        : null;
+  if (!platform) throw new HttpError(400, '掲載先の媒体が正しく選択されていません。');
   if (candidate.imageUrl !== undefined && typeof candidate.imageUrl !== 'string') throw new HttpError(400, '画像URLの形式が正しくありません。');
   if (candidate.files !== undefined && !Array.isArray(candidate.files)) throw new HttpError(400, '画像データの形式が正しくありません。');
   const files = (candidate.files ?? []) as unknown[];
@@ -95,6 +109,7 @@ function parseRequest(raw: string): RequestBody {
     brief: (candidate.brief as string).trim(),
     content: (candidate.content as string).trim(),
     channel: (candidate.channel as string).trim(),
+    platform,
     imageUrl: typeof candidate.imageUrl === 'string' ? candidate.imageUrl.trim() : '',
     files: files as IncomingFile[],
   };
@@ -130,6 +145,7 @@ async function createRequest(body: RequestBody): Promise<string> {
   }
   await writeFile(path.join(directory, 'request.json'), JSON.stringify({
     brief: body.brief, content: body.content, channel: body.channel,
+    platform: body.platform,
     imageUrl: body.imageUrl || undefined, files: storedFiles,
   }, null, 2), 'utf8');
   return id;

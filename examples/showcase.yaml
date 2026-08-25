@@ -18,8 +18,8 @@ defaults:
     quality: 96
   ai:
     backend: headless
-    # This file is the template gallery: GPT paints the plates, the local
-    # templates typeset. See examples/gpt-full.yaml for GPT-designed banners.
+    # This file is the template gallery: Nano Banana paints the plates, the local
+    # templates typeset. See examples/gpt-full.yaml for AI-designed banners.
     mode: plate
     quality: high
     cache: true

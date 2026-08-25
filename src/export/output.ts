@@ -1,20 +1,19 @@
 /**
  * Export + QA.
  *
- * Two jobs: get the file under YouTube's 6 MB cap without visibly degrading it,
- * and prove the design survives every crop YouTube will apply to it.
+ * Two jobs: get the file under the platform's byte cap without visibly
+ * degrading it, and prove the design survives every crop the platform will
+ * apply to it.
+ *
+ * Everything here is platform-driven. Pass a `PlatformSpec` and the crops,
+ * guides, byte cap and safe-zone probe all follow it; omit it and you get
+ * YouTube, which is what every existing caller expects.
  */
 
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import sharp from 'sharp';
-import {
-  CANVAS,
-  MAX_FILE_BYTES,
-  SAFE_ZONES,
-  TEXT_SAFE,
-  type Surface,
-} from '../core/canvas.js';
+import { PLATFORMS, type PlatformSpec, type Rect } from '../core/platforms.js';
 
 export interface ExportResult {
   file: string;
@@ -34,9 +33,15 @@ export interface ExportResult {
 export async function exportBanner(
   png: Buffer,
   outPath: string,
-  opts: { format: 'jpg' | 'png'; quality: number; maxBytes?: number }
+  opts: {
+    format: 'jpg' | 'png';
+    quality: number;
+    maxBytes?: number;
+    platform?: PlatformSpec;
+  }
 ): Promise<ExportResult> {
-  const maxBytes = opts.maxBytes ?? MAX_FILE_BYTES;
+  const spec = opts.platform ?? PLATFORMS.youtube;
+  const maxBytes = opts.maxBytes ?? spec.maxBytes;
   await mkdir(path.dirname(outPath), { recursive: true });
 
   if (opts.format === 'png') {
@@ -48,7 +53,7 @@ export async function exportBanner(
     if (buf.byteLength > maxBytes) {
       console.warn(
         `  warn: ${path.basename(outPath)} is ${(buf.byteLength / 1e6).toFixed(2)} MB, ` +
-          `over YouTube's ${(maxBytes / 1e6).toFixed(0)} MB cap. Use format: jpg.`
+          `over the ${spec.label} ${(maxBytes / 1e6).toFixed(0)} MB cap. Use format: jpg.`
       );
     }
     return {
@@ -85,32 +90,90 @@ export async function exportBanner(
   return { file: outPath, bytes: buf.byteLength, quality, compressed };
 }
 
-/** SVG guide overlay showing every crop boundary. */
-function guidesSvg(): Buffer {
+/** Distinct guide colours, assigned in crop order. */
+const CROP_COLORS = ['#00E5FF', '#FFD400', '#8BFF6A', '#FF9F1C'];
+const SAFE_COLOR = '#FF3B6B';
+const KEEP_CLEAR_COLOR = '#FF7A00';
+
+/**
+ * SVG guide overlay showing every crop boundary the platform applies, the
+ * text-safe box, and any UI the platform paints on top of the cover.
+ */
+function guidesSvg(spec: PlatformSpec): Buffer {
+  const { width, height } = spec.canvas;
+
+  // Guide labels are only useful if they can be read. On the narrow platforms
+  // several boxes share an edge, so labels are placed against their own box
+  // and then pushed down row by row until they stop overlapping one already
+  // placed. Without this the X header prints "MOBI" under the safe-box label.
+  const placed: { x: number; y: number; width: number }[] = [];
+  const LABEL_H = 46;
+  const ROW = 52;
+
   const box = (
-    r: { x: number; y: number; width: number; height: number },
+    r: Rect,
     color: string,
     label: string,
     dash: string
-  ): string =>
-    `<rect x="${r.x}" y="${r.y}" width="${r.width}" height="${r.height}" ` +
-    `fill="none" stroke="${color}" stroke-width="4" stroke-dasharray="${dash}"/>` +
-    `<rect x="${r.x}" y="${r.y - 46}" width="${label.length * 19 + 28}" height="46" fill="${color}"/>` +
-    `<text x="${r.x + 14}" y="${r.y - 13}" font-family="monospace" font-size="28" ` +
-    `fill="#000" font-weight="bold">${label}</text>`;
+  ): string => {
+    const labelWidth = label.length * 21 + 32;
+    const labelX = Math.max(0, Math.min(r.x, width - labelWidth));
+    // Above the box when there is room, otherwise just inside its top edge.
+    let labelY = r.y >= LABEL_H ? r.y - LABEL_H : r.y + 4;
+    while (
+      placed.some(
+        (p) =>
+          labelY < p.y + LABEL_H &&
+          labelY + LABEL_H > p.y &&
+          labelX < p.x + p.width &&
+          labelX + labelWidth > p.x
+      )
+    ) {
+      labelY += ROW;
+    }
+    placed.push({ x: labelX, y: labelY, width: labelWidth });
+    return (
+      `<rect x="${r.x}" y="${r.y}" width="${r.width}" height="${r.height}" ` +
+      `fill="none" stroke="${color}" stroke-width="4" stroke-dasharray="${dash}"/>` +
+      `<rect x="${labelX}" y="${labelY}" width="${labelWidth}" height="${LABEL_H}" fill="${color}"/>` +
+      `<text x="${labelX + 14}" y="${labelY + 33}" ` +
+      `font-family="monospace" font-size="28" fill="#000" font-weight="bold">${label}</text>`
+    );
+  };
 
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${CANVAS.width}" height="${CANVAS.height}">
-    ${box(SAFE_ZONES.desktopMax, '#00E5FF', 'DESKTOP 2560x423', '18 12')}
-    ${box(SAFE_ZONES.tablet, '#FFD400', 'TABLET 1855x423', '14 10')}
-    ${box(
-      SAFE_ZONES.mobile,
-      '#FF3B6B',
-      `TEXT SAFE ${TEXT_SAFE.width}x${TEXT_SAFE.height}`,
-      '0'
-    )}
-    <line x1="${CANVAS.width / 2}" y1="0" x2="${CANVAS.width / 2}" y2="${CANVAS.height}"
+  const cropBoxes = Object.entries(spec.crops)
+    .filter(
+      // The full-canvas crop is the canvas; a box around it is just noise.
+      ([, r]) => !(r.width === width && r.height === height)
+    )
+    .map(([name, r], index) =>
+      box(
+        r,
+        CROP_COLORS[index % CROP_COLORS.length]!,
+        `${name.toUpperCase()} ${r.width}x${r.height}`,
+        '18 12'
+      )
+    )
+    .join('');
+
+  const keepClear = spec.keepClear
+    .map(
+      (item) =>
+        `<rect x="${item.rect.x}" y="${item.rect.y}" width="${item.rect.width}" ` +
+        `height="${item.rect.height}" fill="${KEEP_CLEAR_COLOR}" fill-opacity="0.28" ` +
+        `stroke="${KEEP_CLEAR_COLOR}" stroke-width="4" stroke-dasharray="10 8"/>` +
+        `<text x="${item.rect.x + 14}" y="${item.rect.y + 40}" font-family="monospace" ` +
+        `font-size="26" fill="#FFF" font-weight="bold">UI: ${item.name.toUpperCase()}</text>`
+    )
+    .join('');
+
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">
+    ${cropBoxes}
+    ${box(spec.textSafe, SAFE_COLOR, `TEXT SAFE ${spec.textSafe.width}x${spec.textSafe.height}`, '0')}
+    ${keepClear}
+    <line x1="${width / 2}" y1="0" x2="${width / 2}" y2="${height}"
       stroke="#FFFFFF" stroke-width="2" stroke-dasharray="10 14" opacity="0.45"/>
-    <line x1="0" y1="${CANVAS.height / 2}" x2="${CANVAS.width}" y2="${CANVAS.height / 2}"
+    <line x1="0" y1="${height / 2}" x2="${width}" y2="${height / 2}"
       stroke="#FFFFFF" stroke-width="2" stroke-dasharray="10 14" opacity="0.45"/>
   </svg>`;
   return Buffer.from(svg);
@@ -119,12 +182,13 @@ function guidesSvg(): Buffer {
 /** Write a copy of the banner with crop guides burned in. */
 export async function writeQaOverlay(
   png: Buffer,
-  outPath: string
+  outPath: string,
+  spec: PlatformSpec = PLATFORMS.youtube
 ): Promise<string> {
   await mkdir(path.dirname(outPath), { recursive: true });
   const buf = await sharp(png)
-    .composite([{ input: guidesSvg(), top: 0, left: 0 }])
-    .jpeg({ quality: 88 })
+    .composite([{ input: guidesSvg(spec), top: 0, left: 0 }])
+    .jpeg({ quality: 95, chromaSubsampling: '4:4:4', mozjpeg: true })
     .toBuffer();
   await writeFile(outPath, buf);
   return outPath;
@@ -135,23 +199,23 @@ export async function writeQaOverlay(
  *
  * This is the check that matters: `mobile.jpg` is literally what a phone user
  * sees. If the headline is cut there, the design is wrong regardless of how the
- * full canvas looks.
+ * full canvas looks. Every platform defines a `mobile` crop for exactly this
+ * reason — Studio QA reads that file by name.
  */
 export async function writeCrops(
   png: Buffer,
   outDir: string,
-  baseName: string
+  baseName: string,
+  spec: PlatformSpec = PLATFORMS.youtube
 ): Promise<string[]> {
   await mkdir(outDir, { recursive: true });
   const written: string[] = [];
-  const surfaces: Surface[] = ['tv', 'desktopMax', 'tablet', 'mobile'];
 
-  for (const surface of surfaces) {
-    const r = SAFE_ZONES[surface];
+  for (const [surface, r] of Object.entries(spec.crops)) {
     const file = path.join(outDir, `${baseName}.${surface}.jpg`);
     const buf = await sharp(png)
       .extract({ left: r.x, top: r.y, width: r.width, height: r.height })
-      .jpeg({ quality: 90 })
+      .jpeg({ quality: 96, chromaSubsampling: '4:4:4', mozjpeg: true })
       .toBuffer();
     await writeFile(file, buf);
     written.push(file);
@@ -166,29 +230,40 @@ export async function writeCrops(
  * high local contrast outside the safe box almost always means type or a logo
  * that mobile users will never see.
  */
-export async function checkSafeZone(png: Buffer): Promise<{
+export async function checkSafeZone(
+  png: Buffer,
+  spec: PlatformSpec = PLATFORMS.youtube
+): Promise<{
   ok: boolean;
   note: string;
 }> {
+  const safe = spec.textSafe;
+  const canvas = spec.canvas;
   const strip = 120;
   const regions = [
-    { name: 'left', left: 0, top: TEXT_SAFE.y, width: TEXT_SAFE.x, height: TEXT_SAFE.height },
+    { name: 'left', left: 0, top: safe.y, width: safe.x, height: safe.height },
     {
       name: 'right',
-      left: TEXT_SAFE.x + TEXT_SAFE.width,
-      top: TEXT_SAFE.y,
-      width: CANVAS.width - (TEXT_SAFE.x + TEXT_SAFE.width),
-      height: TEXT_SAFE.height,
+      left: safe.x + safe.width,
+      top: safe.y,
+      width: canvas.width - (safe.x + safe.width),
+      height: safe.height,
     },
-    { name: 'top', left: 0, top: Math.max(0, TEXT_SAFE.y - strip), width: CANVAS.width, height: strip },
+    {
+      name: 'top',
+      left: 0,
+      top: Math.max(0, safe.y - strip),
+      width: canvas.width,
+      height: Math.min(strip, safe.y),
+    },
     // Content that overflows *below* the safe box is clipped on a phone just as
     // hard as content above it; leaving this region out hid exactly that.
     {
       name: 'bottom',
       left: 0,
-      top: TEXT_SAFE.y + TEXT_SAFE.height,
-      width: CANVAS.width,
-      height: Math.min(strip, CANVAS.height - (TEXT_SAFE.y + TEXT_SAFE.height)),
+      top: safe.y + safe.height,
+      width: canvas.width,
+      height: Math.min(strip, canvas.height - (safe.y + safe.height)),
     },
   ];
 

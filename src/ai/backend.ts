@@ -15,6 +15,7 @@ import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { JAPANESE_CASTING_RULE } from './casting.js';
 
 export interface BackgroundRequest {
   /** Fully composed, layout-aware prompt from `ai/prompt.ts`. */
@@ -30,9 +31,9 @@ export interface BackgroundBackend {
 
 const CACHE_DIR = path.resolve(process.cwd(), '.cache', 'headless-images');
 
-function cacheKey(req: BackgroundRequest): string {
+function cacheKey(req: BackgroundRequest, backend: string): string {
   return createHash('sha256')
-    .update('headless-gpt-image-2')
+    .update(backend)
     .update('\0')
     .update(req.prompt)
     .update('\0')
@@ -107,6 +108,8 @@ async function generateHeadless(req: BackgroundRequest): Promise<Buffer | null> 
     '',
     'ART DIRECTION:',
     req.prompt,
+    '',
+    ...JAPANESE_CASTING_RULE,
     '',
     `After generation, copy the final PNG into this exact project path: ${outputPath}`,
     'The file must exist at that exact path before you finish. Do not overwrite any other file.',
@@ -188,7 +191,7 @@ const noneBackend: BackgroundBackend = {
 const headlessBackend: BackgroundBackend = {
   name: 'headless',
   async generate(req) {
-    const key = cacheKey(req);
+    const key = cacheKey(req, 'headless-gpt-image-2');
     const file = path.join(CACHE_DIR, `${key}.png`);
     if (existsSync(file)) {
       try {
@@ -207,8 +210,11 @@ const headlessBackend: BackgroundBackend = {
   },
 };
 
-export function getBackend(name: 'none' | 'headless', cache = true): BackgroundBackend {
-  if (name !== 'headless') return noneBackend;
+export function getBackend(
+  name: 'none' | 'headless',
+  cache = true
+): BackgroundBackend {
+  if (name === 'none') return noneBackend;
   if (cache) return headlessBackend;
   return { name: 'headless', generate: generateHeadless };
 }

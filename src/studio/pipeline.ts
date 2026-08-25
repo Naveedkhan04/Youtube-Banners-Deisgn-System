@@ -5,6 +5,8 @@ import { constants as fsConstants, existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadConfig } from '../config/load.js';
+import { geminiText } from '../ai/geminillm.js';
+import { resolvePlatform, type PlatformId } from '../core/platforms.js';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 
 export interface PipelineFiles {
@@ -21,6 +23,8 @@ export interface PipelineStatus {
   verdict?: 'PASS' | 'FAIL';
   score?: number;
   files?: PipelineFiles;
+  /** Which cover was requested; the result page labels its sizes from this. */
+  platform?: PlatformId;
 }
 
 interface StoredFile {
@@ -35,7 +39,50 @@ interface StudioRequest {
   channel: string;
   imageUrl?: string;
   files: StoredFile[];
+  /** Absent on requests created before the platform selector existed. */
+  platform?: PlatformId;
 }
+
+/** The requested platform, defaulting to YouTube for older request folders. */
+function requestPlatform(request: StudioRequest) {
+  return resolvePlatform(request.platform ?? 'youtube');
+}
+
+/**
+ * Japanese UI copy for each platform.
+ *
+ * Every NUMBER comes from `src/core/platforms.ts`; only the words live here,
+ * because Studio is the one Japanese-facing surface in the repo. Keep it that
+ * way — a size written into this table is a size that will drift.
+ */
+export const PLATFORM_JA: Record<
+  PlatformId,
+  { name: string; where: string; note: string; ui?: string }
+> = {
+  youtube: {
+    name: 'YouTube バナー',
+    where: 'チャンネルアート',
+    note: 'テレビは全体、スマートフォンは中央の帯だけを表示します。',
+  },
+  facebook: {
+    name: 'Facebook カバー写真',
+    where: 'ページカバー',
+    note: 'スマートフォンでは左右が切り取られ、左下にプロフィール写真が重なります。',
+    ui: 'ページのプロフィール写真',
+  },
+  x: {
+    name: 'X（旧Twitter）ヘッダー',
+    where: 'プロフィールヘッダー',
+    note: '最も横長です。上下が切られ、左下にアイコンが重なります。文字数は短く。',
+    ui: 'プロフィールアイコン',
+  },
+  whatsapp: {
+    name: 'WhatsApp Business カバー',
+    where: 'ビジネスプロフィール',
+    note: '下部中央にロゴが重なります。圧縮が強いため文字は太めにします。',
+    ui: 'ビジネスロゴ',
+  },
+};
 
 interface ReferenceAnalysis {
   mood: string;
@@ -67,9 +114,28 @@ function timestamp(): string {
 
 async function atomicJson(file: string, value: unknown): Promise<void> {
   await mkdir(path.dirname(file), { recursive: true });
+  const payload = JSON.stringify(value, null, 2) + '\n';
   const temporary = `${file}.${process.pid}-${randomBytes(4).toString('hex')}.tmp`;
-  await writeFile(temporary, JSON.stringify(value, null, 2), 'utf8');
-  await rename(temporary, file);
+  await writeFile(temporary, payload, 'utf8');
+  /* Windows often returns EPERM when Defender/IDE still has status.json open
+     during rename-replace. Retry, then fall back to a direct write so a status
+     lock cannot kill the whole Studio job. */
+  for (let attempt = 0; attempt < 8; attempt++) {
+    try {
+      await rm(file, { force: true }).catch(() => undefined);
+      await rename(temporary, file);
+      return;
+    } catch (error) {
+      const code =
+        error && typeof error === 'object' && 'code' in error
+          ? String((error as { code: unknown }).code)
+          : '';
+      if (code !== 'EPERM' && code !== 'EACCES' && code !== 'EBUSY') throw error;
+      await new Promise((resolve) => setTimeout(resolve, 50 * (attempt + 1)));
+    }
+  }
+  await writeFile(file, payload, 'utf8');
+  await rm(temporary, { force: true }).catch(() => undefined);
 }
 
 async function persist(id: string, status: PipelineStatus): Promise<void> {
@@ -91,40 +157,12 @@ export async function readStatus(id: string): Promise<PipelineStatus> {
   return JSON.parse(raw) as PipelineStatus;
 }
 
-function resolveExecutable(name: string): string {
-  if (path.isAbsolute(name) && existsSync(name)) return name;
-  const directories = (process.env.PATH ?? '').split(path.delimiter).filter(Boolean);
-  const extensions = process.platform === 'win32'
-    ? (process.env.PATHEXT ?? '.EXE;.CMD;.BAT;.COM').split(';')
-    : [''];
-  for (const directory of directories) {
-    for (const extension of extensions) {
-      const candidate = path.resolve(directory, process.platform === 'win32' ? `${name}${extension.toLowerCase()}` : name);
-      if (existsSync(candidate)) return candidate;
-      const originalCase = path.resolve(directory, `${name}${extension}`);
-      if (existsSync(originalCase)) return originalCase;
-    }
-  }
-  throw new Error(`実行ファイル「${name}」が見つかりません。PATH の設定をご確認ください。`);
-}
-
-function resolveCodexCommand(): { executable: string; prefix: string[] } {
-  const shim = resolveExecutable('codex');
-  if (process.platform === 'win32' && ['.cmd', '.bat', '.ps1', ''].includes(path.extname(shim).toLowerCase())) {
-    const script = path.join(path.dirname(shim), 'node_modules', '@openai', 'codex', 'bin', 'codex.js');
-    if (!existsSync(script)) throw new Error('Codex CLI の本体が見つかりません。Codex のインストールをご確認ください。');
-    return { executable: path.resolve(process.execPath), prefix: [path.resolve(script)] };
-  }
-  return { executable: path.resolve(shim), prefix: [] };
-}
-
 interface SpawnResult {
   stdout: string;
   stderr: string;
 }
 
-/* codex mirrors its whole session transcript to stderr; logging it verbatim
-   floods the user-visible status page. Keep a single trimmed line. */
+/* Gemini / child stderr can be noisy; keep a single trimmed line for the UI. */
 function note(stderr: string | undefined): string {
   if (!stderr) return '';
   return stderr
@@ -134,16 +172,20 @@ function note(stderr: string | undefined): string {
     .slice(0, 300);
 }
 
-async function runChild(executable: string, args: string[], timeoutMs: number): Promise<SpawnResult> {
+async function runChild(
+  executable: string,
+  args: string[],
+  timeoutMs: number,
+  env?: NodeJS.ProcessEnv
+): Promise<SpawnResult> {
   const absoluteExecutable = path.resolve(executable);
   return await new Promise<SpawnResult>((resolve, reject) => {
-    /* stdin must be closed: codex exec waits for stdin EOF before starting,
-       and a default piped stdin never closes — every call would time out. */
     const child = spawn(absoluteExecutable, args, {
       cwd: repoRoot,
       shell: false,
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
+      env: env ?? process.env,
     });
     let stdout = '';
     let stderr = '';
@@ -186,44 +228,20 @@ async function runChild(executable: string, args: string[], timeoutMs: number): 
   });
 }
 
-function stderrNote(stderr: string): string | undefined {
-  const text = stderr.trim();
-  return text ? text.slice(-2048) : undefined;
-}
-
-async function codexText(opts: {
-  model: string;
-  effort: string;
+/**
+ * Studio LLM: Gemini only (no Codex). Codex usage is exhausted on this machine;
+ * analysis / YAML / repair / QA must not touch ChatGPT credits.
+ */
+async function studioLlm(opts: {
   prompt: string;
   images?: string[];
   timeoutMs?: number;
 }): Promise<{ text: string; stderr?: string }> {
-  const codex = resolveCodexCommand();
-  const temporary = path.join(requestsRoot, `.codex-last-${process.pid}-${randomBytes(6).toString('hex')}.txt`);
-  const args = [...codex.prefix,
-    'exec', '--skip-git-repo-check', '--sandbox', 'read-only', '-m', opts.model,
-    '-c', `model_reasoning_effort="${opts.effort}"`,
-  ];
-  for (const image of opts.images ?? []) args.push('-i', path.resolve(image));
-  args.push('--output-last-message', path.resolve(temporary), '--', opts.prompt);
-  try {
-    const result = await runChild(codex.executable, args, opts.timeoutMs ?? 300_000);
-    let text = '';
-    try {
-      text = (await readFile(temporary, 'utf8')).trim();
-    } catch {
-      const lines = result.stdout.split(/\r?\n/);
-      let marker = -1;
-      for (let index = 0; index < lines.length; index++) {
-        if (/^codex\b/i.test(lines[index]?.trim() ?? '')) marker = index;
-      }
-      text = lines.slice(marker + 1).join('\n').trim();
-    }
-    if (!text) throw new Error('Codex から応答本文を取得できませんでした。');
-    return { text, stderr: stderrNote(result.stderr) };
-  } finally {
-    await rm(temporary, { force: true }).catch(() => undefined);
-  }
+  return geminiText({
+    prompt: opts.prompt,
+    images: opts.images,
+    timeoutMs: opts.timeoutMs,
+  });
 }
 
 /**
@@ -237,18 +255,54 @@ async function codexText(opts: {
  * model's to choose.
  */
 const STUDIO_MODE = 'layered';
+/** Images come from the logged-in Codex CLI driving GPT Image 2. */
+const STUDIO_BACKEND = 'headless';
 const STUDIO_REPAIR = 1;
 const MAX_FIX_ROUNDS = 1;
 
-function enforceAiContract(yamlText: string): string {
+/**
+ * Layered mode places the typographic lockup by arithmetic on YouTube's
+ * 2560x1440 canvas, so it exists for YouTube only. Every other platform is
+ * full-mode by construction — `build.ts` refuses anything else — and stamping
+ * `layered` on a Facebook request would fail the build after the copy stage,
+ * minutes in, for a reason the user could not act on.
+ */
+function studioMode(platform: PlatformId): 'layered' | 'full' {
+  return platform === 'youtube' ? STUDIO_MODE : 'full';
+}
+
+/** Exported so `scripts/verify-platforms.mjs` can prove the stamping offline. */
+export function enforceAiContract(
+  yamlText: string,
+  request?: StudioRequest
+): string {
   const document = (parseYaml(yamlText) ?? {}) as Record<string, unknown>;
+  const spec = requestPlatform(request ?? ({} as StudioRequest));
   const ai = (document.ai ?? {}) as Record<string, unknown>;
-  ai.backend = 'headless';
-  ai.mode = STUDIO_MODE;
+  // The platform is the user's choice from the form, never the copywriter's.
+  document.platform = spec.id;
+  ai.backend = STUDIO_BACKEND;
+  ai.mode = studioMode(spec.id);
   ai.quality = 'high';
   ai.cache = true;
   ai.repair = STUDIO_REPAIR;
   document.ai = ai;
+  /* Gemini invents phantom asset paths (e.g. bg_ai_stage.jpg) when no upload
+     exists. Layered mode then fails before image generation. Only real uploads
+     may appear in assets; everything else is dropped. */
+  document.assets = (request?.files ?? [])
+    .filter((file) => file.kind === 'person' || file.kind === 'background')
+    .map((file) => {
+      const asset: Record<string, unknown> = {
+        path: `./uploads/${file.storedName}`,
+        role: file.kind === 'person' ? 'person' : 'background',
+        focalPoint: { x: 0.5, y: 0.5 },
+      };
+      if (file.kind === 'person' && !/cut/i.test(file.storedName)) {
+        asset.cutout = true;
+      }
+      return asset;
+    });
   return stringifyYaml(document);
 }
 
@@ -273,7 +327,26 @@ function yamlPrompt(request: StudioRequest, analysis: ReferenceAnalysis | undefi
   const uploads = request.files.length > 0
     ? request.files.map((file) => `- 種別: ${file.kind}\n  パス: ./uploads/${file.storedName}`).join('\n')
     : '- なし';
-  return `あなたは日本の一流ブランドデザイナーです。以下の依頼から、YouTubeバナーを1案だけ設計してください。
+  const spec = requestPlatform(request);
+  const ja = PLATFORM_JA[spec.id];
+  const mode = studioMode(spec.id);
+  const keepClear = spec.keepClear
+    .map(
+      (item) =>
+        `${ja.ui ?? item.name}（${item.rect.width}×${item.rect.height}px、位置 x=${item.rect.x}, y=${item.rect.y}）`
+    )
+    .join('、');
+  return `あなたは日本の一流ブランドデザイナーです。以下の依頼から、${ja.name}を1案だけ設計してください。
+
+【制作する媒体】
+${ja.name}（${ja.where}）
+納品サイズ: ${spec.canvas.width}×${spec.canvas.height}px
+安全表示範囲: ${spec.textSafe.width}×${spec.textSafe.height}px（中央）
+文字が入る枠: ${spec.contentBox.width}×${spec.contentBox.height}px
+スマートフォン確認範囲: ${spec.crops.mobile.width}×${spec.crops.mobile.height}px
+${keepClear ? `アプリのUIが上に重なる領域: ${keepClear}。この付近には重要な要素を置けません。` : 'アプリのUIがバナーに重なることはありません。'}
+${ja.note}
+文字が入る枠は媒体ごとに大きく異なります。上の枠に無理なく収まる分量まで、コピーを絞り込んでください。
 
 【ユーザーの要望】
 ${request.brief}
@@ -295,6 +368,7 @@ ${uploads}
 
 【フィールド参照】
 name
+platform: ${spec.id}（Studio が指定します。必ずこの値のままにし、変更しないでください）
 template: spotlight | centered | split | showcase | editorial | profile（profile は人物写真の素材がある場合のみ。統計、経歴、ミッションのような情報量の多い内容で、かつ人物写真があるときに使う。人物写真がない場合は centered / split / editorial から選ぶ）
 palette: midnight | ember | aurora | royal | mono | editorial | circuit
 fonts: {display: Clash Display, body: Satoshi}
@@ -303,13 +377,20 @@ assets: [{path, role: person | background | logo, cutout, focalPoint: {x, y}}]
 effects: [{name: aurora | bloom | grain | vignette | grade, intensity: 0..1}]
 export: {format: jpg, quality: 98}
 qa: {overlay: true, crops: true}
-ai: {backend: headless, mode: layered, quality: high, cache: true, repair: 2, prompt: "（日本語のアートディレクション：世界観、光、色、構図、質感を具体的に）"}
-  ※ mode: layered では、内蔵 GPT Image 2 が「背景・人物・商品・図版などのアートワーク」と「日本語タイポグラフィ」を別々に生成し、文字を安全表示範囲へ正確に合わせて合成します。文字も含めて全ピクセルが画像生成によるもので、HTML文字やテンプレートは使いません。ai.prompt に書いた美術指示がそのまま制作指示になるため、必ず具体的に記述してください。backend / mode の値は必ずそのまま使ってください。
-  ※ 内蔵ツールの出力は最大でも横1829pxのため、1枚生成ではスマートフォン表示部分が引き伸ばされて文字がぼやけます。layered では文字を専用生成するため等倍以上の精細さで描画されます。文字は横1464×縦343の枠へ自動で収まりますが、文字数が多いほど小さくなるため、content の各項目は要点だけに絞ってください。
+ai: {backend: headless, mode: ${mode}, quality: high, cache: true, repair: 2, prompt: "（日本語のアートディレクション：世界観、光、色、構図、質感を具体的に）"}
+${
+  mode === 'layered'
+    ? `  ※ mode: layered では、Codex CLI の GPT Image 2 が「背景・人物・商品・図版などのアートワーク」と「日本語タイポグラフィ」を別々に生成し、文字を安全表示範囲へ正確に合わせて合成します。文字も含めて全ピクセルが画像生成によるもので、HTML文字やテンプレートは使いません。ai.prompt に書いた美術指示がそのまま制作指示になるため、必ず具体的に記述してください。backend / mode の値は必ずそのまま使ってください。
+  ※ layered では文字を専用生成するためスマートフォン表示でも精細に保ちます。文字は横${spec.contentBox.width}×縦${spec.contentBox.height}の枠へ自動で収まりますが、文字数が多いほど小さくなるため、content の各項目は要点だけに絞ってください。`
+    : `  ※ mode: full では、Codex CLI の GPT Image 2 が背景・人物・商品・図版・レイアウト・日本語タイポグラフィまで、すべてを1枚の画像として同時に描きます。文字も含めて全ピクセルが画像生成によるもので、HTML文字やテンプレートは使いません。ai.prompt に書いた美術指示がそのまま制作指示になるため、必ず具体的に記述してください。backend / mode の値は必ずそのまま使ってください。
+  ※ ${ja.name}は layered に対応していないため mode: full 固定です。文字は横${spec.contentBox.width}×縦${spec.contentBox.height}の枠の中に描かれます。1枚生成では文字が大きいほど鮮明になるため、content の各項目は他媒体よりさらに短く、要点だけに絞ってください。
+  ※ ai.prompt には、アプリのUIが重なる領域を静かな背景に保つ指示も日本語で必ず含めてください。`
+}
   ※ template と effects は plate / none モード用です。palette は layered モードでも配色の基準として使われます。
 
 【素材の規則】
-person 種別は role: person にし、ファイル名に「cut」が含まれない限り cutout: true にしてください。reference 種別は分析のためだけに使い、asset へ含めないでください。background 種別と url-reference は role: background にし、重要な領域が中央に残る focalPoint を指定してください。
+アップロード一覧が「なし」のときは assets: [] を必ず書いてください。存在しないファイル名や架空のパス（例: bg_ai_stage.jpg）を絶対に invent しないでください。人物・背景は ai.prompt の美術指示だけで描かせます。
+person 種別は role: person にし、ファイル名に「cut」が含まれない限り cutout: true にしてください。reference 種別は分析のためだけに使い、asset へ含めないでください。background 種別と url-reference は role: background にし、重要な領域が中央に残る focalPoint を指定してください。アップロード一覧に書いたパス以外を assets に入れてはいけません。
 
 【効果の目安】
 暗いパレット: aurora 0.55〜0.75、bloom 0.3〜0.55、grain 0.15〜0.35、vignette 0.22〜0.35、grade 0.4〜0.65。
@@ -317,7 +398,21 @@ person 種別は role: person にし、ファイル名に「cut」が含まれ�
 }
 
 function qaPrompt(request: StudioRequest, warnings: string[]): string {
+  const spec = requestPlatform(request);
+  const ja = PLATFORM_JA[spec.id];
+  const keepClearRule = spec.keepClear
+    .map(
+      (item, index) =>
+        `15${index === 0 ? '' : String.fromCharCode(97 + index)}. ${ja.name}では、${ja.ui ?? item.name}がバナーの上に重ねて表示されます（全体画像の左右${Math.round((item.rect.x / spec.canvas.width) * 100)}〜${Math.round(((item.rect.x + item.rect.width) / spec.canvas.width) * 100)}%、上下${Math.round((item.rect.y / spec.canvas.height) * 100)}〜${Math.round(((item.rect.y + item.rect.height) / spec.canvas.height) * 100)}%）。この領域に文字・顔・商品・強い焦点があれば FAIL とし、その付近を静かな背景に変えるよう指示すること。切り取られるのではなくアプリに覆い隠されるため、失敗が「事故」に見えます。`
+    )
+    .join('\n');
   return `日本のシニア・アートディレクターとして、完成した全体バナーとスマートフォン表示を審査してください。
+
+審査対象の媒体:
+${ja.name}（${ja.where}）
+納品サイズ ${spec.canvas.width}×${spec.canvas.height}px / 安全表示範囲 ${spec.textSafe.width}×${spec.textSafe.height}px（中央）/ スマートフォン確認範囲 ${spec.crops.mobile.width}×${spec.crops.mobile.height}px
+以下で「スマートフォン表示範囲」とは、この媒体の中央${spec.crops.mobile.width}×${spec.crops.mobile.height}pxの範囲を指します。2枚目の画像がその実際の切り取り結果です。
+${ja.note}
 
 依頼内容:
 ${request.brief}
@@ -337,7 +432,10 @@ ${warnings.length > 0 ? warnings.join('\n') : 'なし'}
 3. 背景、人物または商品、図版、装飾、文字が1枚の統一されたプレミアム広告として成立している。
 4. 安価なテンプレート感、汎用的なネオン背景、過剰な発光、低解像度、雑な合成感がない。
 5. 全体画像とスマートフォン画像の両方で、文字階層、余白、コントラストがプロ品質である。タイポグラフィは見出し・補足・CTAで明確なサイズ・ウェイト差があり、既定フォントのような単調さがない。
-6. 顔（人物の目・鼻・口を含む）がスマートフォン表示範囲に完全に収まっている。顔の一部でも欠けていたら FAIL。
+5b. スマートフォン画像で全ての文字が鮮明であること。とくにチップ／ラベル行、アイブロー行、注釈などの小さい文字が、にじみ・つぶれ・線の欠けなく読めること。全体画像で読めてもスマートフォン画像でつぶれていれば FAIL とし、文字を大きくするよう指示すること。
+6. 人物の「頭部全体」がスマートフォン表示範囲に完全に収まっている。目・鼻・口だけでなく、髪の生え際と頭頂部、両耳、額、顎のラインまで含めて枠内にあり、周囲に余白があること。目鼻口は枠内でも後頭部・耳・髪・顎が枠線で切れている場合は FAIL。
+6b. 人物が表示範囲の境界線をまたいでいないこと。人物は「余白を伴って完全に枠内」か「完全に枠外の背景要素」のどちらかでなければならない。枠の左右端に人物を寄せ、境界線が頭部や胴体を横切っている構図は FAIL とし、人物を小さくして枠内へ移動するよう指示すること。
+6c. 人物の頭部が高すぎないこと。頭部の中心（目・鼻のライン）が全体画像の高さの約45〜55%、すなわち画面の上下中央にあること。通常のポートレートのように頭部が上三分の一にあり、胸から上が中央に来ている構図は FAIL とし、「人物全体をさらに下げ、かつ小さくして、頭部が中央帯に入るように再構成する」よう具体的に指示すること。頭部の高さは全体画像の約25%以下に収めること。
 7. 余白（ネガティブスペース）が左右で管理されている。片側が背景だけの空白で、反対側に全テキストが偏って密集している構図は不可。人物や主役が中央または中央寄りに配置されている場合は、コピーを人物の両側に「異なる内容」で分割して余白のバランスを取ること（同じ語句を両側で繰り返すのは不可。人物が明確に左右いずれかの三分割に収まる場合を除く）。
 8. スマートフォン表示範囲の上下左右に、文字・顔・商品が枠ギリギリまたは枠に接触せず、均等な余白が確保されている。CTAボタンやラベルがスマートフォン表示範囲からはみ出して欠けていないか必ず確認すること。
 9. 商品や物体が主役の場合、キャップ・蓋・底面を含めた全体がスマートフォン表示範囲内に余白を持って収まっている（サイズが大きすぎて上端や下端が枠外に切れているのは FAIL）。スマートフォン表示範囲・タブレット表示範囲・デスクトップ帯表示は同じ縦幅の帯を共有しているため、商品はどのクロップでも欠けず完全に収まっていなければならない。
@@ -349,6 +447,7 @@ ${warnings.length > 0 ? warnings.join('\n') : 'なし'}
 12. 掲載内容が依頼のブランド・訴求点と具体的に関連しており、汎用的・的外れなコピーではない。
 13. 同じ語句・行・ラベルが画面の左右で重複していない。人物の左右にコピーを分割する場合も、それぞれ異なる内容でなければならない。同一の文が2回出ていれば必ず FAIL。
 14. 人物が写っている場合、人物は左右どちらかに寄せて配置され、その反対側にコピーがまとまっている。人物を中央に置いて左右両側に同じ内容を並べる構図は FAIL。片側が空白のまま放置されているのも FAIL。
+${keepClearRule || '15. この媒体はアプリのUIがバナーに重ならないため、UIによる隠れの確認は不要です。'}
 1項目でも満たさなければ必ず FAIL にしてください。出力は厳密なJSONだけにしてください: {"verdict":"PASS"|"FAIL","score":数値,"fixes":["次回の完全画像生成へ渡す具体的な修正指示(日本語、最大4件）"]}`;
 }
 
@@ -410,6 +509,13 @@ async function pipeline(id: string, status: PipelineStatus): Promise<void> {
 
   await enterStage(id, status, '受付', '依頼内容と画像を確認しています。');
   const request = JSON.parse(await readFile(path.join(directory, 'request.json'), 'utf8')) as StudioRequest;
+  const spec = requestPlatform(request);
+  status.platform = spec.id;
+  addLog(
+    status,
+    `制作する媒体：${PLATFORM_JA[spec.id].name}（${spec.canvas.width}×${spec.canvas.height}px、` +
+      `安全表示範囲 ${spec.textSafe.width}×${spec.textSafe.height}px）。`
+  );
   for (const file of request.files) {
     const upload = path.join(uploadDir, file.storedName);
     const info = await stat(upload);
@@ -432,8 +538,7 @@ async function pipeline(id: string, status: PipelineStatus): Promise<void> {
   if (references.length > 0) {
     await enterStage(id, status, '参考画像分析', '参考画像の色、明暗、モチーフを分析しています。');
     try {
-      const response = await codexText({
-        model: 'gpt-5.6-terra', effort: 'medium',
+      const response = await studioLlm({
         images: references.slice(0, 3).map((file) => path.join(uploadDir, file.storedName)),
         prompt: '参考画像のデザイン言語を分析してください。出力は厳密なJSONだけにしてください: {"mood":"文字列","lightOrDark":"light"|"dark","colors":["#RRGGBB","#RRGGBB","#RRGGBB"],"motifs":["文字列（最大4件）"]}',
       });
@@ -449,9 +554,9 @@ async function pipeline(id: string, status: PipelineStatus): Promise<void> {
   }
 
   await enterStage(id, status, 'コピー生成', '掲載内容を整理し、バナー設定を作成しています。');
-  const generated = await codexText({ model: 'gpt-5.6-sol', effort: 'high', prompt: yamlPrompt(request, analysis) });
+  const generated = await studioLlm({ prompt: yamlPrompt(request, analysis) });
   if (note(generated.stderr)) addLog(status, `設定生成からの補足: ${note(generated.stderr)}`);
-  let yaml = enforceAiContract(fencedYaml(generated.text));
+  let yaml = enforceAiContract(fencedYaml(generated.text), request);
   await writeFile(yamlPath, yaml, 'utf8');
   addLog(status, '日本語コピーとレイアウト設定を作成しました。');
   await persist(id, status);
@@ -464,8 +569,7 @@ async function pipeline(id: string, status: PipelineStatus): Promise<void> {
     if (!bannerName) throw new Error('バナー名が設定されていません。');
   } catch (firstError) {
     addLog(status, '設定に修正が必要なため、自動修復を1回実行します。');
-    const repaired = await codexText({
-      model: 'gpt-5.6-luna', effort: 'low',
+    const repaired = await studioLlm({
       prompt: `次のYAMLを、検証エラーだけを直して有効な単一バナー設定にしてください。出力は修正済みYAMLだけにし、説明は書かないでください。\n\n【YAML】\n${yaml}\n\n【検証エラー】\n${firstError instanceof Error ? firstError.message : String(firstError)}`,
     });
     if (note(repaired.stderr)) addLog(status, `設定修復からの補足: ${note(repaired.stderr)}`);
@@ -490,7 +594,13 @@ async function pipeline(id: string, status: PipelineStatus): Promise<void> {
     /* Full mode renders a whole design job (artwork generation included) inside
        this child, and it may take a safe-area fix round with it — minutes, not
        seconds. The old 5-minute budget belonged to the local template path. */
-    const render = await runChild(process.execPath, [path.join(repoRoot, 'dist', 'cli.js'), 'build', path.resolve(yamlPath), '--qa', '-o', path.resolve(outDir)], 1_800_000);
+    const renderEnv = { ...process.env };
+    const render = await runChild(
+      process.execPath,
+      [path.join(repoRoot, 'dist', 'cli.js'), 'build', path.resolve(yamlPath), '--qa', '-o', path.resolve(outDir)],
+      1_800_000,
+      renderEnv
+    );
     if (render.stderr.trim()) addLog(status, `描画処理からの補足: ${render.stderr.trim().slice(-2048)}`);
     const warnings = render.stdout.split(/\r?\n/)
       .filter((line) => line.includes('warn:') || line.includes('safe-zone:'))
@@ -502,8 +612,7 @@ async function pipeline(id: string, status: PipelineStatus): Promise<void> {
     await persist(id, status);
 
     await enterStage(id, status, '品質テスト', '全体画像とスマートフォン表示を品質審査しています。');
-    const judged = await codexText({
-      model: 'gpt-5.6-terra', effort: 'medium',
+    const judged = await studioLlm({
       images: [lastFiles.absolute.full, lastFiles.absolute.mobile],
       prompt: qaPrompt(request, warnings),
     });
@@ -546,7 +655,7 @@ async function pipeline(id: string, status: PipelineStatus): Promise<void> {
       /* Re-apply the contract: this round previously hardcoded mode: full,
          which silently downgraded the retry to the one-pass path and undid the
          safe-area guarantee the first render had. */
-      yaml = enforceAiContract(stringifyYaml(document));
+      yaml = enforceAiContract(stringifyYaml(document), request);
       await writeFile(yamlPath, yaml, 'utf8');
       await loadConfig(yamlPath);
     } catch (fixError) {

@@ -15,7 +15,8 @@
     "postinstall": "playwright install chromium",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "preview:rio": "npx --yes serve out/rio -p 8000",
-    "studio": "node --enable-source-maps dist/studio/server.js"
+    "studio": "node --enable-source-maps dist/studio/server.js",
+    "verify:platforms": "node scripts/verify-platforms.mjs"
   },
   "engines": {
     "node": ">=20"

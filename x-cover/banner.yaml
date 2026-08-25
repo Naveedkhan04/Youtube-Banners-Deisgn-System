@@ -1,0 +1,47 @@
+# X (Twitter) header — 1500x500.
+#
+# Build:
+#   npm.cmd run ybds -- build x-cover\banner.yaml --qa -o x-cover\output
+#
+# One complete GPT Image 2 raster: background, subject, design elements and
+# every Japanese character together. Geometry, safe zone, QA crops and the 2 MB
+# cap all come from `platform: x` — never restate them here.
+#
+# 3:1 is the tightest band in this system: only the centred 59% of the
+# generated frame survives. Keep the copy short. Read SPEC.md first.
+
+name: x-header
+platform: x
+palette: midnight
+
+content:
+  eyebrow: 毎週更新
+  headline: つくる人のための、ものづくり。
+  cta: "@your_handle"
+
+# Drop reference images in ./uploads and list them here (max 4 in full mode —
+# one GPT Image 2 input is reserved for the safe-zone guide).
+assets: []
+  # - path: ./x-cover/uploads/logo.png
+  #   role: logo
+
+ai:
+  backend: headless
+  mode: full          # required — every non-YouTube platform is full-mode only
+  quality: high
+  cache: true
+  repair: 2
+  prompt: >
+    A wide cinematic band for a Japanese design-and-engineering account. Dark
+    graphite and a single warm accent light raking across a matte surface,
+    fine linework, deliberate emptiness. Composed as a long horizontal strip,
+    not as a landscape photograph. The lower-left corner stays visually empty —
+    the circular avatar sits on top of it. Photographic realism.
+
+export:
+  format: jpg
+  quality: 98
+
+qa:
+  overlay: true
+  crops: true

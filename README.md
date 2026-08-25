@@ -80,6 +80,41 @@ measured after fonts load and scaled down to fit rather than cropped.
 phone shows — if the headline is cut there, the design is wrong regardless of
 how the full canvas looks.
 
+### Other platforms
+
+The same constraint, different numbers. `platform:` selects the canvas, safe
+zone, QA crops and byte cap; nothing else in a config changes.
+
+| `platform` | Canvas | Text-safe | Mobile crop | Cap | UI drawn on top |
+|---|---|---|---|---|---|
+| `youtube` | 2560×1440 | 1544×423 | 1544×423 | 6 MB | — |
+| `facebook` | 1640×624 | 1108×560 | 1108×624 | 4 MB | profile photo, lower-left |
+| `x` | 1500×500 | 1300×380 | 1500×380 | 2 MB | avatar, lower-left |
+| `whatsapp` | 1920×1080 | 1536×756 | 1632×918 | 5 MB | business logo, lower-centre |
+
+Each of the three non-YouTube platforms has a folder holding its derivation,
+sources, QA gate and a runnable config: [`facebook-cover/`](facebook-cover/),
+[`x-cover/`](x-cover/), [`whatsapp-business-cover/`](whatsapp-business-cover/).
+`ybds platforms` prints the live geometry; the code in
+[`src/core/platforms.ts`](src/core/platforms.ts) is the source of truth.
+
+Studio (`npm run studio`) opens with a picker for the same four platforms. Each
+card shows a to-scale thumbnail of that platform's canvas, safe zone and the UI
+the app draws on top, so the shape difference is visible before any copy is
+written. The choice drives the copy planner, the stamped YAML, the QA judgement
+and the result page's labels.
+
+Two things differ from YouTube beyond the numbers:
+
+- **They are `ai.mode: full` only.** The templates, the CSS geometry and the
+  layered lockup placement are all built on YouTube's 2560×1440 canvas, so the
+  other modes fail loudly rather than delivering a YouTube-shaped image.
+- **Facebook and X are not 16:9.** The image tool returns a 16:9 raster, so GPT
+  Image 2 composes in a 3840×2160 frame and only a centred band of it is
+  delivered (68% of frame height for Facebook, 59% for X). That band is taken by
+  the same single `cover` resize that scales to the delivery canvas — a crop and
+  a resize, never a locally drawn pixel.
+
 ---
 
 ## Usage
@@ -154,6 +189,8 @@ banners:
 |---|---|
 | `ybds build <config>` | Render. `--qa` adds guides + crops, `--only <name>` picks one, `-o <dir>` overrides output |
 | `ybds init [dir]` | Scaffold a starter config |
+| `ybds prompt <config>` | Print the exact GPT Image 2 brief without running a job |
+| `ybds platforms` | List every platform's canvas, safe zone, crops and UI keep-clear rects |
 | `ybds templates` | List templates |
 | `ybds palettes` | List palettes |
 | `ybds doctor` | Check fonts, local cutout, headless Codex and Chromium |
@@ -312,8 +349,13 @@ generated image; raster text cannot be measured as DOM geometry. In both modes,
 ## Project layout
 
 ```
+facebook-cover/       Facebook page cover: SPEC.md, banner.yaml, uploads/
+x-cover/              X (Twitter) header:  SPEC.md, banner.yaml, uploads/
+whatsapp-business-cover/
+                      WhatsApp Business cover: SPEC.md, banner.yaml, uploads/
 src/
   core/canvas.ts      YouTube geometry and safe zones
+  core/platforms.ts   every platform's canvas, safe zone, crops, UI keep-clear
   core/tokens.ts      type scale, palettes, spacing, elevation
   core/fonts.ts       font discovery and base64 inlining
   core/effects.ts     the effect stack

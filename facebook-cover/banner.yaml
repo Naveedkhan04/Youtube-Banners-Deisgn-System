@@ -1,0 +1,48 @@
+# Facebook page cover photo — 1640x624.
+#
+# Build:
+#   npm.cmd run ybds -- build facebook-cover\banner.yaml --qa -o facebook-cover\output
+#
+# One complete GPT Image 2 raster: background, subject, design elements and
+# every Japanese character together. Geometry, safe zone, QA crops and the 4 MB
+# cap all come from `platform: facebook` — never restate them here.
+#
+# Read SPEC.md before changing anything. The decisive artefact is
+# output/qa/<name>.mobile.jpg, not the full canvas.
+
+name: facebook-cover
+platform: facebook
+palette: midnight
+
+content:
+  eyebrow: 公式Facebookページ
+  headline: 現場から、次の一手を。
+  subheadline: 最新の導入事例とアップデートをお届けします。
+  cta: フォローする
+
+# Drop reference images in ./uploads and list them here (max 4 in full mode —
+# one GPT Image 2 input is reserved for the safe-zone guide).
+assets: []
+  # - path: ./facebook-cover/uploads/founder.jpg
+  #   role: person
+
+ai:
+  backend: headless
+  mode: full          # required — every non-YouTube platform is full-mode only
+  quality: high
+  cache: true
+  repair: 2
+  prompt: >
+    A composed brand cover for a Japanese B2B manufacturing company. Cool
+    morning light through a clean factory window, deep indigo and steel, one
+    confident geometric idea and generous negative space. The lower-left corner
+    stays quiet and uncluttered — the page profile picture is drawn on top of
+    it. Photographic realism, no badge clutter, no stock-template framing.
+
+export:
+  format: jpg
+  quality: 98
+
+qa:
+  overlay: true
+  crops: true
