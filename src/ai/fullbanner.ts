@@ -575,11 +575,25 @@ export async function generateFullBanner(
     if (!meta.width || !meta.height) {
       throw new Error('Image model returned an unreadable image with no valid pixel dimensions.');
     }
-    if (meta.width < MIN_RECOVERABLE_WIDTH || meta.height < MIN_RECOVERABLE_HEIGHT) {
+    /* The HD floor is YouTube-shaped, and full mode now serves three covers that are
+       shorter than HD. A Facebook cover is delivered at 1640x624; a raster of 1942x809 is
+       larger than that in BOTH dimensions and needs no upscaling at all, yet the fixed
+       900px floor threw it away and failed the request outright — which is exactly what
+       happened on the first Facebook run ever made through the studio. X is shorter still.
+
+       So the floor is the smaller of the HD floor and what the platform actually
+       delivers. YouTube (2560x1440) and WhatsApp (1920x1080) keep 1600x900 unchanged;
+       Facebook drops to 1600x624 and X to 1500x500, which is the point below which their
+       own delivery would begin upscaling. The soft check below still reports anything
+       under the canvas, and the export path still normalizes by resolution only — no local
+       text, template or design layer is introduced by this. */
+    const minWidth = Math.min(MIN_RECOVERABLE_WIDTH, spec.canvas.width);
+    const minHeight = Math.min(MIN_RECOVERABLE_HEIGHT, spec.canvas.height);
+    if (meta.width < minWidth || meta.height < minHeight) {
       if (cache) await rm(outputPath, { force: true }).catch(() => undefined);
       throw new Error(
-        `Image model returned only ${meta.width}x${meta.height}; the minimum recoverable complete raster is ` +
-          `${MIN_RECOVERABLE_WIDTH}x${MIN_RECOVERABLE_HEIGHT}. No local text, template or design fallback was used.`
+        `Image model returned only ${meta.width}x${meta.height}; the minimum recoverable complete raster for ` +
+          `${spec.label} is ${minWidth}x${minHeight}. No local text, template or design fallback was used.`
       );
     }
     if (meta.width < spec.canvas.width || meta.height < spec.canvas.height) {
