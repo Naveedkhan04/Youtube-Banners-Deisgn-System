@@ -13,10 +13,19 @@ import { copyFile, mkdir, readdir, readFile, rm, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import sharp from 'sharp';
+import { artDirectionRules } from './artdirection.js';
 import { resolveCodex } from './backend.js';
 import { JAPANESE_CASTING_RULE } from './casting.js';
 import {
+  copyBudget,
+  copyBudgetRule,
+  placementBoxes,
+  placementRule,
+} from '../core/copyfit.js';
+import {
   GENERATION_FRAME,
+  deliveryBandFor,
+  minDeliveryBand,
   planGenerationFrame,
   resolvePlatform,
   type FramePlan,
@@ -29,11 +38,11 @@ const JOB_ROOT = path.resolve(process.cwd(), '.cache', 'full-raster');
 const OUTPUT_FILE = 'banner.png';
 const JOB_TIMEOUT_MS = 15 * 60_000;
 // How long to keep a job alive after its newest raster lands, so the agent can
-// still run its own inspect/correct round. Measured against real runs this is
-// pure wall-clock: the tool had already written the file, and at 90s a layered
-// banner (two jobs) spent three minutes doing nothing. 30s still covers a
-// same-turn correction, and the job ends naturally when the agent finishes.
-const IMAGE_READY_GRACE_MS = 30_000;
+// still run its own inspect/correct round. A 12-second window killed the agent
+// immediately after its first raster and made the mandatory view/correct step
+// impossible. Ninety seconds is bounded but long enough for one real visual
+// inspection and complete-raster correction.
+const IMAGE_READY_GRACE_MS = 90_000;
 // Every platform is composed inside one landscape 16:9 frame, because that is
 // what the built-in image tool returns whatever we ask for. Non-16:9 platforms
 // take a centred band of it and the rest is cropped away at delivery.
@@ -43,10 +52,11 @@ const SOURCE_HEIGHT = GENERATION_FRAME.height;
 // for some landscape jobs even when the prompt requests 4K. Keep a genuine HD
 // floor, then let the export path perform resolution-only normalization. This
 // never permits a local text, template or compositing fallback.
-const MIN_RECOVERABLE_WIDTH = 1600;
-const MIN_RECOVERABLE_HEIGHT = 900;
 // image_gen accepts five inputs. One is permanently reserved for the safe guide.
 const MAX_USER_REFERENCES = 4;
+/** Bump whenever system placement/type rules change so rejected old rasters are
+ * never reused under a newer contract. */
+const FULL_PROMPT_REVISION = 'single-complete-gpt-image-2-v18-headline-lines-by-fit';
 
 export interface FullBannerInput {
   banner: Banner;
@@ -105,16 +115,29 @@ async function ensureSafeGuide(
   spec: PlatformSpec,
   plan: FramePlan
 ): Promise<string> {
-  const file = path.join(JOB_ROOT, `_safe-guide-${spec.id}-v1.png`);
+  const file = path.join(JOB_ROOT, `_safe-guide-${spec.id}-v6.png`);
   if (existsSync(file)) return file;
   await mkdir(JOB_ROOT, { recursive: true });
   const safe = plan.textSafe;
-  const content = plan.contentBox;
+  const boxes = placementBoxes(spec);
+  const target = boxes.stage;
   const inner = {
-    x: content.x,
-    y: Math.round(safe.y + safe.height * 0.3),
-    width: content.width,
-    height: Math.round(safe.height * 0.4),
+    x: Math.round((target.left / 100) * SOURCE_WIDTH),
+    y: Math.round((target.top / 100) * SOURCE_HEIGHT),
+    width: Math.round(((target.right - target.left) / 100) * SOURCE_WIDTH),
+    height: Math.round(((target.bottom - target.top) / 100) * SOURCE_HEIGHT),
+  };
+  const textZone = {
+    x: Math.round((boxes.text.left / 100) * SOURCE_WIDTH),
+    y: Math.round((boxes.text.top / 100) * SOURCE_HEIGHT),
+    width: Math.round(((boxes.text.right - boxes.text.left) / 100) * SOURCE_WIDTH),
+    height: Math.round(((boxes.text.bottom - boxes.text.top) / 100) * SOURCE_HEIGHT),
+  };
+  const heroZone = {
+    x: Math.round((boxes.subject.left / 100) * SOURCE_WIDTH),
+    y: Math.round((boxes.subject.top / 100) * SOURCE_HEIGHT),
+    width: Math.round(((boxes.subject.right - boxes.subject.left) / 100) * SOURCE_WIDTH),
+    height: Math.round(((boxes.subject.bottom - boxes.subject.top) / 100) * SOURCE_HEIGHT),
   };
   const keepClear = plan.keepClear
     .map(
@@ -128,11 +151,16 @@ async function ensureSafeGuide(
     <rect x="${plan.delivery.x}" y="${plan.delivery.y}" width="${plan.delivery.width}" height="${plan.delivery.height}" fill="#7A101D"/>
     <rect x="${safe.x}" y="${safe.y}" width="${safe.width}" height="${safe.height}" rx="28" fill="#B8FF3D"/>
     <rect x="${inner.x}" y="${inner.y}" width="${inner.width}" height="${inner.height}" rx="20" fill="#F7FFE8" stroke="#102D18" stroke-width="18"/>
+    <rect x="${textZone.x}" y="${textZone.y}" width="${textZone.width}" height="${textZone.height}" rx="14" fill="none" stroke="#2458FF" stroke-width="14" stroke-dasharray="26 18"/>
+    <rect x="${textZone.x + 44}" y="${textZone.y + 54}" width="${Math.round(textZone.width * 0.42)}" height="34" rx="17" fill="#2458FF"/>
+    <rect x="${textZone.x + 44}" y="${textZone.y + 122}" width="${Math.round(textZone.width * 0.82)}" height="68" rx="18" fill="#102D18"/>
+    <rect x="${textZone.x + 44}" y="${textZone.y + 220}" width="${Math.round(textZone.width * 0.72)}" height="30" rx="15" fill="#2458FF"/>
+    <rect x="${textZone.x + 44}" y="${textZone.y + 290}" width="${Math.round(textZone.width * 0.34)}" height="48" rx="24" fill="#102D18"/>
+    <rect x="${heroZone.x}" y="${heroZone.y}" width="${heroZone.width}" height="${heroZone.height}" rx="14" fill="none" stroke="#8B32FF" stroke-width="14" stroke-dasharray="26 18"/>
+    <ellipse cx="${heroZone.x + heroZone.width / 2}" cy="${heroZone.y + heroZone.height / 2}" rx="${Math.max(20, heroZone.width * 0.31)}" ry="${Math.max(20, heroZone.height * 0.34)}" fill="#E4D4FF" stroke="#8B32FF" stroke-width="16"/>
     ${keepClear}
     <text x="${SOURCE_WIDTH / 2}" y="180" text-anchor="middle" fill="#FFF" font-family="Arial" font-size="104" font-weight="700">REFERENCE MASK — DO NOT COPY</text>
-    <text x="${SOURCE_WIDTH / 2}" y="${inner.y + inner.height / 2 - 20}" text-anchor="middle" fill="#102D18" font-family="Arial" font-size="94" font-weight="800">ALL BANNER TEXT MUST FIT</text>
-    <text x="${SOURCE_WIDTH / 2}" y="${inner.y + inner.height / 2 + 88}" text-anchor="middle" fill="#102D18" font-family="Arial" font-size="94" font-weight="800">COMPLETELY INSIDE THIS BOX</text>
-    <text x="${SOURCE_WIDTH / 2}" y="${SOURCE_HEIGHT - 120}" text-anchor="middle" fill="#FFF" font-family="Arial" font-size="82" font-weight="700">DARKEST BAND = CROPPED AWAY · RED = ARTWORK ONLY · ORANGE = COVERED BY APP UI</text>
+    <text x="${SOURCE_WIDTH / 2}" y="${SOURCE_HEIGHT - 120}" text-anchor="middle" fill="#FFF" font-family="Arial" font-size="68" font-weight="700">GREEN = MOBILE SAFE · PALE = PADDED CONTENT · RED = CROPPABLE ARTWORK ONLY</text>
   </svg>`;
   await sharp(Buffer.from(svg)).png().toFile(file);
   return file;
@@ -142,7 +170,7 @@ function assetBrief(banner: Banner): string[] {
   const references = banner.assets.slice(0, MAX_USER_REFERENCES);
   return [
     'Image 1 is a layout constraint diagram only. Never reproduce its colours, labels, border, measurements or flat shapes in the artwork.',
-    'Use only its inner pale rectangle as the mandatory boundary for every displayed character. The rest of the final image must be a natural premium design.',
+    'Use only its inner pale rectangle as the mandatory boundary for every displayed character AND the complete hero head/product/object silhouette. The rest of the final image must be a natural premium design.',
     ...(references.length === 0
       ? ['No user reference images are attached.']
       : ['User references follow the layout diagram:']),
@@ -167,6 +195,89 @@ function qualityDirection(quality: Banner['ai']['quality']): string {
 }
 
 /**
+ * What the phone crop discards, stated as a share of the delivered cover.
+ *
+ * Every number comes from `spec.crops.mobile` against `spec.canvas`, so it
+ * follows the spec rather than repeating it. The first Facebook run put all
+ * four lines of copy — and the CTA — left of the safe box, because the brief
+ * described the frame-to-cover crop in detail and left the cover-to-phone crop
+ * implicit in a pair of absolute pixel coordinates. Facebook loses 16% of its
+ * width off each side on a phone; YouTube loses 20% of width AND 35% of height;
+ * neither is obvious from the aspect ratio.
+ */
+function mobileCropRule(spec: PlatformSpec): string[] {
+  const mobile = spec.crops.mobile;
+  const sidePct = Math.round(
+    ((spec.canvas.width - mobile.width) / 2 / spec.canvas.width) * 100
+  );
+  const edgePct = Math.round(
+    ((spec.canvas.height - mobile.height) / 2 / spec.canvas.height) * 100
+  );
+  const lost: string[] = [];
+  if (sidePct >= 2) {
+    lost.push(
+      `the outer ${sidePct}% of the WIDTH on the left and the outer ${sidePct}% on the right`
+    );
+  }
+  if (edgePct >= 2) {
+    lost.push(`the top ${edgePct}% and the bottom ${edgePct}% of the HEIGHT`);
+  }
+  if (!lost.length) return [];
+  return [
+    `SECOND CROP — THE PHONE THROWS AWAY MORE THAN THE FRAME CROP DOES: on mobile, ${spec.label} shows only the centred ${mobile.width}x${mobile.height} of the ${spec.canvas.width}x${spec.canvas.height} cover. It discards ${lost.join(', and ')}.`,
+    sidePct >= 2
+      ? 'So "compose for the wide band" does NOT mean "use the full width". A headline, eyebrow, support line or CTA that starts near the left or right edge of the cover is simply cut off on every phone.'
+      : 'The cover is therefore shorter on a phone than it looks here. A line of copy, a CTA or the top of a head sitting near the upper or lower edge of the cover is simply cut off there.',
+    'Keep the ENTIRE lockup inside the green/pale rectangles of Image 1, which already mark exactly what survives this second crop, and leave the outer margins for background and full-bleed atmosphere only.',
+  ];
+}
+
+/**
+ * The safe box restated as reserved MARGIN STRIPS, which is the form an image
+ * model can actually act on.
+ *
+ * Live Facebook runs anchored the whole lockup against the left edge of the
+ * cover and lost the first character of every line on mobile, despite the brief
+ * naming the safe rectangle in pixels, in percentages, and as a coloured box in
+ * the reference mask. Absolute rectangles are simply not something these models
+ * place type against reliably.
+ *
+ * What they do respect is a symmetric keep-out band measured from the edges.
+ * Every platform's safe box is exactly centred — verified for all four in
+ * `src/core/platforms.ts` — so "an N% strip down each edge is background only"
+ * is not an approximation of the safe box, it IS the safe box, expressed from
+ * the outside in. It also survives whatever aspect and pixel size the tool
+ * returns, because it is stated as a fraction of the raster's own dimensions.
+ *
+ * Unlike a "centre the lockup" rule, this leaves the one-third/two-thirds and
+ * split-around-the-subject layouts intact: copy may still sit off-centre, it
+ * just may not enter either strip.
+ *
+ * Applies to all four platforms. It used to exclude YouTube, on the grounds
+ * that YouTube's hand-tuned brief had never shown the failure — but a rule that
+ * covers three of four surfaces is a rule the next reader gets wrong, and on
+ * YouTube it resolves to exactly its own safe box (20% side, 35% top/bottom).
+ */
+function marginStripRule(spec: PlatformSpec): string[] {
+  const sidePct = Math.round((spec.textSafe.x / spec.canvas.width) * 100);
+  const topPct = Math.round((spec.textSafe.y / spec.canvas.height) * 100);
+  const lines = [
+    'RESERVED MARGIN STRIPS — THE SINGLE EASIEST WAY TO GET THIS RIGHT: measure in from the edges of the delivered cover, not from a remembered rectangle.',
+    `A strip ${sidePct}% of the total WIDTH down the LEFT edge, and an identical ${sidePct}% strip down the RIGHT edge, are background only. No glyph, punctuation mark, CTA pill, logo or face may enter either strip — not one stroke, not one shadow.`,
+  ];
+  if (topPct >= 3) {
+    lines.push(
+      `The same applies to a strip ${topPct}% of the total HEIGHT along the TOP edge and ${topPct}% along the BOTTOM edge.`
+    );
+  }
+  lines.push(
+    'The strips are symmetric by construction. Copy may sit off-centre within what remains, but its complete ink box must stay clear of both strips.',
+    "A left-anchored lockup that begins at the cover's left edge is the exact failure this rule exists to prevent, and it is the most common way this brief is failed."
+  );
+  return lines;
+}
+
+/**
  * The lines that only exist because a platform crops the 16:9 frame down to a
  * narrower delivery band, or paints its own UI over part of the cover.
  * YouTube produces neither, so it gets the same prompt it always had.
@@ -184,14 +295,32 @@ function platformFrameRules(spec: PlatformSpec, plan: FramePlan): string[] {
       ''
     );
   }
+  {
+    /* Every platform gets the phone-crop rule, YouTube included: its brief
+       argues the vertical band at length but never states the 20% of WIDTH the
+       phone throws away on each side as a crop, and that is the same
+       left-anchored failure the other platforms kept producing. */
+    const rule = mobileCropRule(spec);
+    if (rule.length) lines.push(...rule, '');
+  }
   if (plan.keepClear.length > 0) {
     lines.push(
       `PLATFORM UI IS DRAWN ON TOP OF THIS COVER — THESE AREAS ARE NOT YOURS:`,
       ...plan.keepClear.map(
-        (item) =>
-          `The ${item.name} sits at x=${item.rect.x}, y=${item.rect.y}, width=${item.rect.width}, height=${item.rect.height} in the ${SOURCE_WIDTH}x${SOURCE_HEIGHT} frame (the orange block in Image 1) — ${item.note}.`
+        (item) => {
+          /* Absolute frame pixels alone did not hold: a CTA landed squarely
+             under the Facebook profile photo. Percentages of the frame are the
+             form these models act on, so give both. */
+          const left = Math.round((item.rect.x / SOURCE_WIDTH) * 100);
+          const right = Math.round(((item.rect.x + item.rect.width) / SOURCE_WIDTH) * 100);
+          const top = Math.round((item.rect.y / SOURCE_HEIGHT) * 100);
+          const bottom = Math.round(((item.rect.y + item.rect.height) / SOURCE_HEIGHT) * 100);
+          return `The ${item.name} sits at x=${item.rect.x}, y=${item.rect.y}, width=${item.rect.width}, height=${item.rect.height} in the ${SOURCE_WIDTH}x${SOURCE_HEIGHT} frame — that is from ${left}% to ${right}% of frame width and ${top}% to ${bottom}% of frame height, the orange block in Image 1 — ${item.note}.`;
+        }
       ),
       'Keep those rectangles as quiet, uncluttered background: no text, no face, no product, no busy detail, no focal point. Something important placed there is not cropped, it is covered by the app, which looks like a mistake rather than a crop.',
+      'THAT MEANS THE WHOLE PERSON, NOT JUST THEIR FACE: a hand, a gesturing arm, a shoulder, a sleeve or a strand of hair reaching into one of those rectangles is the same failure as a headline there. It also means no light: no lamp, flare, rim light, bright highlight, glowing line, particle cluster or high-contrast graphic motif may sit in them, because the app paints an opaque avatar over the area and any energy underneath is simply deleted, leaving a bright edge that stops dead.',
+      'Compose those rectangles as the quietest, most evenly toned part of the whole cover — deep, calm, uninterrupted background at low contrast — and place the subject and the lockup clear of them from the start rather than trimming them away afterwards.',
       ''
     );
   }
@@ -215,8 +344,26 @@ function generationPrompt(
   const bandTopPct = plan.bandTopPct;
   const bandBottomPct = plan.bandBottomPct;
   const bandHeightPct = bandBottomPct - bandTopPct;
-  const subjectMaxHeightPct = Math.floor(bandHeightPct * 0.85);
+  const landingBoxes = placementBoxes(spec);
+  const subjectMaxHeightPct =
+    Math.round(
+      (landingBoxes.subject.bottom - landingBoxes.subject.top) * 10
+    ) / 10;
   const minTextPx = plan.minTextPx;
+  /* Whether the contract carries rows beyond eyebrow/headline/support/CTA.
+     Studio trims these before the copy becomes contractual; a hand-written CLI
+     config may still hold them, and by then the strings are verbatim and may
+     not be dropped — so the brief changes its advice rather than contradicting
+     the copy it is about to quote. */
+  const contractHasExtraRows = Boolean(
+    banner.content.chips?.length ||
+      banner.content.stats?.length ||
+      banner.content.timeline?.length ||
+      banner.content.meta?.length ||
+      banner.content.mission ||
+      banner.content.role ||
+      banner.content.secondaryChip
+  );
   /* The lockup lives inside the safe box with a margin on every side. The
      insets below are chosen so YouTube still resolves to the values this
      branch tuned by hand (22-78% wide, 42-58% tall, CTA above 56%); the other
@@ -249,20 +396,38 @@ function generationPrompt(
   return [
     'Use the $imagegen skill and its built-in image_gen tool.',
     `Generate ONE COMPLETE FINAL ${spec.label} in a SINGLE GPT Image 2 raster generation.`,
+    'MODEL REQUIREMENT: use the current GPT Image 2 generation path, not an older GPT Image model, DALL-E, a draft renderer, a placeholder, or a locally supplied raster.',
     'GPT Image 2 itself must paint every visible pixel together: background, environment, lighting, product/person imagery, illustrations, graphic design elements, logos requested by the user, layout and all Japanese text.',
     'Do not generate separate artwork and typography layers. Do not composite layers. Do not use HTML, CSS, SVG, canvas, local fonts, local templates, an API, API key, SDK or curl.',
     'Do not run Codex with gpt-2.0 or gpt-image-2 as the agent model. You are the orchestration agent; invoke the built-in image tool.',
     '',
     'Use case: ads-marketing',
     `Asset type: premium finished ${spec.label}`,
-    'Output: landscape, opaque PNG, at the LARGEST size the built-in image tool can natively produce.',
+    `IMAGE TOOL SETTINGS: request exactly ${SOURCE_WIDTH}x${SOURCE_HEIGHT} (4K UHD), quality=high, opaque PNG. Do not use auto, medium or low quality.`,
+    'Return the image tool\'s largest native result without locally resizing it. If the built-in tool enforces a smaller landscape raster, preserve that native raster byte-for-byte for runtime validation and normalization.',
+    /* Restored deliberately. Without this the tool reads a cover brief and
+       returns the cover's own aspect — 1983x793 twice in a row for a YouTube
+       job. On the three wide platforms that is harmless (the band still
+       clears the floor), but YouTube's canvas is the largest of the four, so
+       its 1600x900 floor is the strictest, and a 2.5:1 return is rejected
+       outright with no image produced at all. */
+    `MANDATORY OUTPUT SHAPE: ask the image tool for a 16:9 landscape raster — the same shape as the ${SOURCE_WIDTH}x${SOURCE_HEIGHT} frame and as Image 1. Do not request a wider or narrower shape.`,
+    ...(plan.cropsFrame
+      ? [
+          `Do NOT request the delivered ${(spec.canvas.width / spec.canvas.height).toFixed(2)}:1 cover shape from the image tool. Paint the wide band INSIDE a 16:9 frame as described below; the runtime performs the crop to ${spec.canvas.width}x${spec.canvas.height} itself.`,
+        ]
+      : [
+          `This platform delivers 16:9 itself, so the raster you return IS the cover. A raster wider than 16:9 spends its pixel budget on width this cover cannot use, drops below the delivery floor, and is rejected with no banner produced — that has already happened twice on this brief.`,
+        ]),
     'RESOLUTION HANDLING — this materially affects the delivered quality:',
     'Save the image tool\'s own output byte-for-byte. Do NOT upscale, resize, crop, pad, re-encode or "improve" it with python, PIL, numpy, sharp, ffmpeg or any other local tool.',
-    'Every local resample you add is a permanent loss of detail: the runtime performs exactly ONE high-quality resize from your native raster to the delivery canvas, and a raster you have already stretched arrives softer and cannot be recovered.',
-    qualityDirection(banner.ai.quality),
+    `The runtime owns the only permitted normalization path: your untouched native raster is converted to one lossless ${SOURCE_WIDTH}x${SOURCE_HEIGHT} Lanczos3 PNG intermediate, then cropped/downscaled to the platform delivery canvas. A raster you have already stretched arrives softer and cannot be recovered.`,
+    qualityDirection('high'),
     '',
+    ...placementRule(spec),
     'PRIMARY ART DIRECTION:',
     banner.ai.prompt?.trim() || 'Create an original, premium Japanese campaign visual with a single confident idea, disciplined composition, sophisticated lighting and generous negative space.',
+    'Do not invent a person merely because the placement rules explain how to handle one. Unless the primary art direction explicitly requests people or a role=person reference is attached, use a text-led composition with product/environment/graphic imagery and NO PERSON.',
     '',
     ...JAPANESE_CASTING_RULE,
     '',
@@ -272,8 +437,15 @@ function generationPrompt(
     `Base ${palette.base}; surface ${palette.surface}; accent ${palette.accent}; secondary accent ${palette.accentAlt}; primary text ${palette.ink}; secondary text ${palette.inkMuted}.`,
     'Treat these as art-direction anchors, not a request for a flat gradient.',
     '',
+    /* Phase 2. Deliberately placed here: after the operator's own brief and the
+       palette (so a specific request still leads) and before every safe-zone,
+       placement and copy-budget rule below (so Phase 1 geometry is always the
+       later, overriding instruction). Do not move it further down. */
+    ...artDirectionRules(spec, banner),
+    '',
     ...platformFrameRules(spec, plan),
     `ABSOLUTE ${spec.label.toUpperCase()} TEXT-SAFE RULE:`,
+    ...marginStripRule(spec),
     `Full source is ${SOURCE_WIDTH}x${SOURCE_HEIGHT}. The ${spec.label} text-safe area is x=${safe.x}, y=${safe.y}, width=${safe.width}, height=${safe.height}.`,
     `The padded text box is x=${content.x}, y=${content.y}, width=${content.width}, height=${content.height}.`,
     'Every displayed glyph, punctuation mark, number, CTA, label, logo wordmark and its shadow/glow must be completely inside the inner pale rectangle in Image 1.',
@@ -292,19 +464,30 @@ function generationPrompt(
     'The centre mobile crop must read as a complete standalone banner, not a fragment of the wide composition.',
     '',
     'BALANCE INSIDE THE SAFE BOX:',
-    'Give the lockup even optical margins — the space above the first line and below the last should match, and the left inset should match the right inset of whatever balances it.',
+    'Give the lockup even optical margins — the space above the first line and below the last should match, with visible breathing room on every side of its full ink box.',
     'Use one consistent vertical rhythm between blocks instead of arbitrary gaps, align every element to a small number of shared edges, and let the subject and the type share the width in a deliberate ratio rather than colliding or drifting apart.',
-    'Fill the safe box confidently: it should look composed to that width, not like a small lockup floating in it, and not crammed against its edges.',
+    'Use the safe box confidently while preserving its padded boundary: the lockup should feel intentional, never tiny, and never crammed against an edge.',
     'MARGIN DISCIPLINE, NO EDGE-TOUCHING: keep a clear, even buffer of empty breathing room between every element (face, product, text block, CTA) and the top, bottom, left and right edges of the inner pale rectangle. Nothing — not a glyph, not a shoulder, not a product edge — may touch or crowd the boundary of the safe box or the full canvas edge. A design that looks glued to one side is a fail.',
-    'NEGATIVE SPACE MUST BE MANAGED, NOT LEFT OVER: never let one side of the safe box sit empty (bare background, plain circles, or atmosphere only) while the other side carries every line of copy stacked together. That reads as unbalanced and unfinished. Actively fill any would-be empty side with supporting texture, light, a motif, or a piece of the copy lockup — no side may read as leftover dead space.',
-    'If a person or hero subject sits centred or center-weighted in the frame, split the lockup around them into two DIFFERENT, non-repeating halves: place part of the copy (for example eyebrow + small label row) on the open side away from the face, and the rest (headline, support line, CTA) on the side the subject leans into or looks toward — matched in size and baseline so the two halves read as one deliberate composition, not two unrelated blocks. The two sides must never repeat the same word, phrase or line — each carries distinct, complementary copy that together forms one message. Do not push the subject fully to one edge just to free up a single side for all the text.',
-    'When the subject instead occupies a clear left or right third, the opposite two-thirds may carry the full stack — but keep real visual weight (texture, light, a supporting graphic motif) in whatever area has no type, so nothing reads as dead space.',
-    'BEST USE OF THE SUBJECT IN THE SAFE ZONE: whatever fraction of the person or product sits inside the safe box must be its most flattering, legible portion — a clean three-quarter or hero angle, in sharp focus, well lit, fully clothed/framed (no awkward mid-limb or mid-logo crop at the safe-box edge). Compose the pose/angle so the most important part of the subject (face, product front, key detail) lands inside the safe box on purpose, not by accident of the outer full-bleed extension.',
+    'NEGATIVE SPACE MUST BE MANAGED, NOT LEFT OVER: use the required one-third/two-thirds composition. The subject supplies real visual weight in one third; the opposite side carries one compact copy stack. Support both with coherent texture, light or a restrained motif so neither side reads as flat dead space.',
+    /* Two compositions are contractual (AGENTS.md, negative-space contract):
+       side-by-side, or centred subject with the lockup split evenly around it.
+       The default is side-by-side because an uncommitted half-centred subject
+       makes the safe boundary ambiguous — but when the operator's brief
+       explicitly demands a centred person (client-locked layouts do), the
+       centred/split form is the correct one, not a violation. */
+    ...(/cent(?:re|er)|中央|センター|真ん中/i.test(banner.ai.prompt ?? '')
+      ? [
+          'CENTRED-SUBJECT COMPOSITION (explicitly requested by the art direction): place the person at the true horizontal centre and SPLIT the copy lockup around them — part on one side, part on the other, matched in size and sharing one baseline so they read as a single interrupted line, never as two unrelated blocks. Both halves stay inside the padded content box, and neither may touch the person. Do not also dump a full copy stack on one side; the split IS the layout.',
+        ]
+      : [
+          'Do not centre the subject and do not split the lockup around it. Those two competing layout systems make the safe boundary ambiguous. Choose one mirrored side-by-side composition and execute it decisively.',
+        ]),
+    'BEST USE OF THE SUBJECT IN THE PADDED SAFE ZONE: the complete hero head and the complete hero product/object silhouette must sit inside the inner pale padded-content box, not merely somewhere inside the wider green band. Use a flattering, legible three-quarter or hero angle, in sharp focus and well lit. No part of a cap, lid, logo, body, base, skull, hairline, ear, jaw or chin may touch or cross the pale-box boundary.',
     'HERO PRODUCT/OBJECT MUST BE SIZED TO FIT, NOT OVERSIZED: when the subject is a product or object (bottle, box, device, package), scale it down until its ENTIRE silhouette — cap/lid/top, body and base together — fits inside the inner pale rectangle in Image 1 with a visible margin of empty space above, below and to its outer side. Never render it so large that the top (cap/lid/logo) or bottom (base) is pushed past the safe box into the TV-only bleed margin — a product whose top or bottom is sliced off in the mobile crop is an automatic fail, exactly like a cropped face. When in doubt, size the product smaller and let the surrounding scene fill the rest of the safe box with breathing room, not a tighter crop on the product.',
-    `CRITICAL — EVERY DELIVERY CROP SHARES ONE VERTICAL BAND: the ${bandCrops.join(', ')} crop${bandCrops.length === 1 ? '' : 's'} ${bandCrops.length === 1 ? 'is' : 'are'} not a different height — the guaranteed band is exactly ${safe.height}px tall (y=${safe.y} to y=${safe.y + safe.height} of the ${SOURCE_HEIGHT}px source), only the WIDTH differs. This means the product's full height — cap to base, not just its top — must fit inside that same ${safe.height}px vertical band, with margin to spare above and below, or it will be decapitated or foot-cut in every single crop, not just one. If the product is naturally tall, either scale the whole product down further, or compose it at an angle/crop it artistically OUTSIDE the safe box (e.g. only its upper half rising into frame from below the safe box, or only decorative elements extending past it) so the portion that must survive every crop — the hero silhouette itself — is short enough to live entirely within that band.`,
+    `CRITICAL — EVERY DELIVERY CROP SHARES ONE VERTICAL BAND: the ${bandCrops.join(', ')} crop${bandCrops.length === 1 ? '' : 's'} ${bandCrops.length === 1 ? 'is' : 'are'} not a different height — the guaranteed band is exactly ${safe.height}px tall (y=${safe.y} to y=${safe.y + safe.height} of the ${SOURCE_HEIGHT}px source), only the WIDTH differs. This means the product's full height — cap to base, not just its top — must fit inside that same ${safe.height}px vertical band, with margin to spare above and below, or it will be decapitated or foot-cut in every single crop, not just one. If the product is naturally tall, scale the complete product down further or choose a compact three-quarter angle. Never crop any part of the hero product outside the safe box.`,
     `HERO SUBJECT VERTICAL PLACEMENT — THIS IS WHERE MOST BANNERS FAIL: the safe band runs from ${bandTopPct}% to ${bandBottomPct}% of canvas height. Do NOT use the normal photographic instinct of anchoring the hero product/object near the bottom of the frame — a bowl, bottle, plate or package resting on a surface in the lower third is COMPLETELY INVISIBLE on mobile, tablet and the desktop strip, because all three crops discard everything below ${bandBottomPct}%.`,
     `Concrete requirement: the hero subject's full silhouette must sit between ${bandTopPct}% and ${bandBottomPct}% of canvas height, its vertical CENTRE must land between 45% and 55% of canvas height, and its total height must not exceed about ${subjectMaxHeightPct}% of canvas height so real margin remains above and below it inside the band.`,
-    'To achieve that in a naturalistic scene, raise the camera/eye-line and the supporting surface (table, plinth, counter, terrain horizon) up to the middle of the frame so the subject naturally rests at mid-canvas, or shoot the subject slightly from below/level so it occupies the centre band rather than the foreground floor. Foreground elements that stay in the lower third are allowed ONLY as croppable decoration (grass, petals, blur, cloth) — never the hero subject itself.',
+    'For a compact product or abstract object, float it at the true middle of the frame with no pedestal, plinth, stand, oversized floor base or long cast shadow attached to it. For a naturalistic subject that genuinely needs a surface, raise that supporting surface to the middle of the frame and keep the complete base visible inside the safe box. Foreground elements that stay in the lower third are allowed ONLY as croppable decoration (grass, petals, blur, cloth) — never the hero subject itself.',
     'Self-check before saving: mentally crop the image to the middle band alone. If the hero product/object is missing, headless or footless in that crop, the composition is wrong — recompose and regenerate the complete raster rather than shipping it.',
     'ENRICH WITH SUPPORTING PRODUCT ANGLES IN THE BACKGROUND: when the primary subject is a product, add one or two additional instances of the SAME product shown from different angles or distances (three-quarter, side profile, or softly out-of-focus close-up) placed in the full-bleed background area outside the safe box — lower contrast, softer focus and/or partially obscured by atmosphere so they read as supporting set-dressing, never competing with the hero product for attention. This must only ever appear outside the safe box or clearly subordinate within it; never duplicate the product inside the safe box in a way that confuses which one is the hero.',
     '',
@@ -321,16 +504,18 @@ function generationPrompt(
     'REQUIRED BACKDROP SOFTENING — apply a light defocus of roughly 10% to 20% strength to the picture area sitting directly behind the text lockup. Calibrate it like a real lens: 10% for an already-simple backdrop (sky, still water, plain wall, deep shade), up to 20% when the backdrop carries busy detail (foliage, fields, fabric, architecture, crowds). This is a gentle veil that dissolves distracting micro-detail and stabilises the tone under the type — NOT a heavy smear. The scene must still be clearly recognisable through it.',
     'That softened zone must fade out gradually, with no visible rectangle, hard edge, seam, halo or rim anywhere around the lockup. It has to look like natural depth-of-field falloff or atmospheric depth belonging to the photograph — a viewer should never be able to point to where the blur starts.',
     'Never blur the hero subject, its key details, or the whole canvas to achieve this. The hero product/person stays tack-sharp; only the backdrop behind the copy is softened.',
-    'Every line — including the eyebrow, the small chip/label row and any fine print — must clear a strong luminance separation from whatever sits behind it (aim for the contrast of near-black on a light plate or near-white on a deep shade, never mid-grey on mid-green). If any single line would be hard to read at arm\'s length on a phone, either strengthen the backdrop, increase the weight, or cut that line entirely.',
+    'Every line — including the eyebrow, the small chip/label row and any fine print — must clear a strong luminance separation from whatever sits behind it (aim for the contrast of near-black on a light plate or near-white on a deep shade, never mid-grey on mid-green). If any supplied line would be hard to read at arm\'s length on a phone, strengthen the backdrop or increase the weight; never omit or rewrite contractual copy.',
     `Minimum size: no text anywhere may be smaller than about ${minTextPx}px in the ${SOURCE_WIDTH}x${SOURCE_HEIGHT} source (roughly one ninth of the safe box height). This floor governs the SMALLEST element on the banner — chip/label rows, the eyebrow line, any fine print — not just the headline.`,
     'WHY THAT FLOOR IS LARGER THAN IT LOOKS: your native raster may be considerably smaller than the nominal source dimensions above, and the delivery step resamples from whatever you actually produce. Small Japanese type therefore arrives with far fewer real pixels per glyph than you drew it with, and dense multi-stroke kanji are the first thing to turn to mush. Set every secondary line noticeably larger than feels necessary and give it enough stroke weight to survive a downscale.',
-    'Small labels must also carry enough weight — hairline-thin small type dissolves on mobile. If the copy will not fit at that minimum size, cut lines or shorten the copy rather than shrinking the type.',
+    'Small labels must also carry enough weight — hairline-thin small type dissolves on mobile. The Studio has already budgeted the contractual copy to fit; never shrink, cut or rewrite it during image generation.',
+    ...copyBudgetRule(spec, banner.content as unknown as Record<string, unknown>, contractHasExtraRows),
     'Judge legibility on the CENTRE MOBILE CROP, not on the wide canvas — the phone crop is the delivered product, and type that looks comfortable across the full canvas is routinely too small there.',
     'Do not rely on drop shadows or outer glow to rescue weak contrast; fix the underlying tonal relationship instead. A faint shadow may refine an already-legible edge, never create legibility from nothing.',
     '',
     'JAPANESE COPY AND TYPOGRAPHY:',
     'Use premium native Japanese advertising typography with correct Japanese glyph forms, kana/kanji balance, punctuation, spacing and natural line breaks.',
-    'Typographic craft is mandatory, not decorative: pick one display face with real personality for the headline and one clean companion weight for support text; keep a deliberate size contrast between headline, support line and CTA/labels (do not let them all read the same weight); track and kern tightly so nothing looks default or auto-generated; give every line correct optical vertical rhythm; use weight/color/scale — not extra ornaments — to establish hierarchy.',
+    'Use a sturdy Japanese 角ゴシック system: heavy or black Gothic for the headline, medium or bold Gothic for support text and CTA. Avoid hairline Mincho, ultra-condensed faces, outline-only letters, italics, chrome, bevels, 3D extrusion and decorative brush lettering; those treatments destroy dense kanji after resize.',
+    'Typographic craft is mandatory, not decorative: keep a deliberate size contrast between headline, support line and CTA/labels; use restrained tracking, correct optical rhythm and shared alignment edges; establish hierarchy with weight, scale and one accent colour rather than ornaments.',
     'EVERY GLYPH MUST BE CRISP AND FULLY FORMED: no soft, melted, wavy, double-exposed, warped or partially-dissolved strokes on any character — every kanji, kana and punctuation mark must have clean, closed, geometrically correct strokes as if set in a real font, not painted or hand-drawn. If a headline is large, render it with a solid, evenly lit fill and a clean edge; do not let it blur into the background behind it or pick up background texture through the letterforms. Re-inspect every single character at full zoom during self-QA and regenerate the complete raster if any glyph is blurry, malformed or illegible.',
     'No simplified-Chinese substitutions, pseudo-Japanese, mojibake, invented characters, tiny micro-copy or accidental decorative letters.',
     copy.length
@@ -346,9 +531,9 @@ function generationPrompt(
     '',
     'MANDATORY SELF-QA:',
     'Generate the banner, then inspect the actual full-resolution image with view_image.',
-    'Compare every visible character with the exact copy contract and inspect the real center phone crop.',
+    'Compare every visible character with the exact copy contract and inspect the real center phone crop. Confirm that every text stroke plus the complete hero head/product/object silhouette has visible empty margin inside the pale padded-content box on all four sides.',
     'The built-in tool caps its landscape output well below the delivery canvas, so the phone crop is enlarged from a fraction of your raster. Set the type larger and heavier than looks necessary at full size: thin hairlines, small captions and tight counters are exactly what break up when the centre band is enlarged.',
-    `If any text is wrong, blurry, cheap-looking or even one pixel outside the inner safe box, or the outer canvas is empty, regenerate/edit the COMPLETE banner — not a separate text layer. Make up to ${Math.max(2, banner.ai.repair)} correction rounds and keep the best complete raster, saved exactly as the tool produced it.`,
+    `If any text is wrong, blurry, cheap-looking or even one pixel outside the inner pale box; if any hero head/product/object is clipped, touches that box, or falls outside it; or if the outer canvas is empty, regenerate/edit the COMPLETE banner — not a separate layer. Make up to ${Math.max(2, banner.ai.repair)} correction rounds and keep the best complete raster, saved exactly as the tool produced it.`,
     '',
     `Copy only the selected final complete PNG to this exact path: ${outputPath}`,
     'The file must exist before finishing. Do not modify any other project file.',
@@ -391,12 +576,10 @@ export async function runCodex(
   imagePaths: string[],
   agentModel: string,
   outputPath: string,
-  /* Reasoning effort is per job, not global. Dropping the whole pipeline to
-     "medium" for speed cost visible design quality on the typography layer —
-     inverted hierarchy and a chrome/emboss treatment — because that job is the
-     one making real typographic judgements. Artwork jobs mostly drive the tool
-     and do fine at medium. */
-  effort: 'low' | 'medium' | 'high' = 'high'
+  /* Reasoning effort is per job, not global. Full-raster composition and its
+     visual self-check use max effort because safe-zone placement, exact
+     Japanese copy and final-art selection are all judgement-heavy. */
+  effort: 'low' | 'medium' | 'high' | 'max' = 'high'
 ): Promise<boolean> {
   const codex = resolveCodex();
   if (!codex) return false;
@@ -425,13 +608,29 @@ export async function runCodex(
     'exec', '--skip-git-repo-check', '--sandbox', 'workspace-write', '--cd', process.cwd(),
     '--ephemeral', '--json',
     ...imagePaths.flatMap((imagePath) => ['--image', imagePath]),
-    '-m', agentModel, '-c', `model_reasoning_effort="${effort}"`, '--', prompt,
+    /* `-` means "read the prompt from stdin". See the stdin write below for
+       why the brief is not passed as an argv element. */
+    '-m', agentModel, '-c', `model_reasoning_effort="${effort}"`, '--', '-',
   ];
 
   return await new Promise<boolean>((resolve) => {
     const child = spawn(codex.executable, args, {
-      cwd: process.cwd(), shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
+      cwd: process.cwd(), shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
     });
+    /* THE BRIEF GOES OVER STDIN, NOT ARGV.
+       Windows caps a whole command line at 32767 characters. This brief is the
+       system's largest single string — every platform, placement, legibility,
+       copy-budget and art-direction rule concatenated — and it crossed that
+       ceiling at 35k, so `spawn` failed with ENAMETOOLONG before Codex started
+       and every generation died at the render step. stdin has no such limit,
+       so the brief can keep growing as rules are added. Never move it back
+       into `args`. */
+    child.stdin.on('error', () => {
+      /* The child can exit before the write drains (bad model name, not logged
+         in). That failure is reported by the exit code and stderr below; an
+         unhandled EPIPE here would crash the whole build instead. */
+    });
+    child.stdin.end(prompt, 'utf8');
     let stderr = '';
     let stdout = '';
     let threadId = '';
@@ -509,7 +708,7 @@ export async function runCodex(
 
 async function jobKey(input: FullBannerInput): Promise<string> {
   const hash = createHash('sha256')
-    .update('single-complete-gpt-image-2-v1-super-hd-safe')
+    .update(FULL_PROMPT_REVISION)
     // Platform decides the frame, the safe box and the whole prompt, so two
     // platforms must never share a cached raster.
     .update('\0').update(input.banner.platform)
@@ -560,7 +759,8 @@ export async function generateFullBanner(
         generationPrompt(input, outputPath, spec, plan),
         [guide, ...references],
         agent.model,
-        outputPath
+        outputPath,
+        'max'
       );
       if (!ok || !existsSync(outputPath)) {
         throw new Error(
@@ -575,31 +775,31 @@ export async function generateFullBanner(
     if (!meta.width || !meta.height) {
       throw new Error('Image model returned an unreadable image with no valid pixel dimensions.');
     }
-    /* The HD floor is YouTube-shaped, and full mode now serves three covers that are
-       shorter than HD. A Facebook cover is delivered at 1640x624; a raster of 1942x809 is
-       larger than that in BOTH dimensions and needs no upscaling at all, yet the fixed
-       900px floor threw it away and failed the request outright — which is exactly what
-       happened on the first Facebook run ever made through the studio. X is shorter still.
-
-       So the floor is the smaller of the HD floor and what the platform actually
-       delivers. YouTube (2560x1440) and WhatsApp (1920x1080) keep 1600x900 unchanged;
-       Facebook drops to 1600x624 and X to 1500x500, which is the point below which their
-       own delivery would begin upscaling. The soft check below still reports anything
-       under the canvas, and the export path still normalizes by resolution only — no local
-       text, template or design layer is introduced by this. */
-    const minWidth = Math.min(MIN_RECOVERABLE_WIDTH, spec.canvas.width);
-    const minHeight = Math.min(MIN_RECOVERABLE_HEIGHT, spec.canvas.height);
-    if (meta.width < minWidth || meta.height < minHeight) {
+    /* Judge resolution on the DELIVERY BAND, never on the raw file. The tool
+       holds its pixel count near ~1.6MP and lets the ASPECT follow the brief,
+       so 1672x941, 1833x858 and 2035x773 are all the same number of pixels
+       wearing different shapes. A flat 1600x900 pair rejected a 2035x773
+       Facebook raster that in fact delivers Facebook at native size, and made
+       X (3:1) close to unsatisfiable — 900px tall at 3:1 needs 2700px of
+       width, more than the tool ever returns. */
+    const band = deliveryBandFor(
+      { width: meta.width, height: meta.height },
+      spec.canvas
+    );
+    const floor = minDeliveryBand(spec);
+    if (band.width < floor.width || band.height < floor.height) {
       if (cache) await rm(outputPath, { force: true }).catch(() => undefined);
       throw new Error(
-        `Image model returned only ${meta.width}x${meta.height}; the minimum recoverable complete raster for ` +
-          `${spec.label} is ${minWidth}x${minHeight}. No local text, template or design fallback was used.`
+        `Image model returned ${meta.width}x${meta.height}, which delivers only a ` +
+          `${band.width}x${band.height} band for ${spec.label}; the minimum is ` +
+          `${floor.width}x${floor.height} (62.5% of the ${spec.canvas.width}x${spec.canvas.height} ` +
+          `canvas). No local text, template or design fallback was used.`
       );
     }
-    if (meta.width < spec.canvas.width || meta.height < spec.canvas.height) {
+    if (meta.width !== SOURCE_WIDTH || meta.height !== SOURCE_HEIGHT) {
       warnings.push(
         `ai(full): image model returned ${meta.width}x${meta.height}; the complete single raster will be ` +
-          `normalized by resolution only before ${spec.canvas.width}x${spec.canvas.height} ` +
+          `normalized by resolution only through a lossless ${SOURCE_WIDTH}x${SOURCE_HEIGHT} PNG before ${spec.canvas.width}x${spec.canvas.height} ` +
           `${spec.label} delivery. No text or design layer is added.`
       );
     }

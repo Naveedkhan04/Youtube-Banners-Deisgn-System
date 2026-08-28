@@ -80,14 +80,16 @@ const baseStyles = `
   .result-head{display:flex;align-items:flex-end;justify-content:space-between;gap:28px;margin-bottom:34px}
   .back{color:var(--accent);font-weight:700;text-decoration:none}
   .back:hover{text-decoration:underline}
-  .stage{margin:0 0 6px;color:var(--accent);font-weight:750}
   .status-title{margin:0;font-size:clamp(2rem,5vw,4.2rem);line-height:1.08;letter-spacing:-.035em}
   .status-grid{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(280px,.55fr);gap:20px}
   .status-card{padding:28px 30px;background:#fff;border-radius:16px;box-shadow:var(--shadow)}
   .status-card h2{margin:0 0 16px;font-size:1.05rem}
-  .log{display:grid;gap:0;margin:0;padding:0;list-style:none}
-  .log li{padding:11px 0;border-bottom:1px solid #ECECF3;color:#3E4259;font-size:.92rem;overflow-wrap:anywhere}
-  .log li:last-child{border-bottom:0}
+  .progress-card{display:flex;flex-direction:column;justify-content:center;min-height:200px}
+  .progress-value{margin:0 0 16px;font-size:clamp(2.8rem,8vw,4.6rem);line-height:1;letter-spacing:-.04em;font-weight:800;font-variant-numeric:tabular-nums}
+  .progress-unit{margin-left:.1em;color:var(--muted);font-size:.32em;font-weight:700;letter-spacing:0}
+  .progress-track{position:relative;height:14px;border-radius:999px;background:#E7E6F2;overflow:hidden}
+  .progress-fill{display:block;width:100%;height:100%;border-radius:999px;background:linear-gradient(90deg,var(--accent),#6F5BFF);transform-origin:left center;transition:transform .9s linear}
+  .progress-fill.failed{background:var(--danger)}
   .pulse{display:inline-block;width:9px;height:9px;margin-right:10px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 0 rgba(68,51,204,.35);animation:pulse 1.8s infinite}
   @keyframes pulse{70%{box-shadow:0 0 0 10px rgba(68,51,204,0)}100%{box-shadow:0 0 0 0 rgba(68,51,204,0)}}
   .verdict{font-size:2.15rem;font-weight:800;letter-spacing:-.035em}
@@ -107,7 +109,7 @@ const baseStyles = `
 `;
 
 function documentStart(title: string, refresh = false): string {
-  return `<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)}</title>${refresh ? '<meta http-equiv="refresh" content="4">' : ''}<style>${baseStyles}</style></head><body><!--
+  return `<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)}</title>${refresh ? '<noscript><meta http-equiv="refresh" content="6"></noscript>' : ''}<style>${baseStyles}</style></head><body><!--
 THESIS: 要望から完成バナーまでを、一つの静かな制作卓として見せる。
 OWN-WORLD: #F7F7FCの紙面、#10132Bの文字、#4433CCの操作色、境界線で組む白い面。
 STORY: 利用者は素材と意図を渡し、制作工程を確認し、検証済み画像を受け取る。
@@ -155,10 +157,7 @@ function platformFacts(spec: PlatformSpec): Record<string, string> {
     safe: `${spec.textSafe.width}×${spec.textSafe.height}`,
     mobile: `${spec.crops.mobile.width}×${spec.crops.mobile.height}`,
     cap: `${Math.round(spec.maxBytes / 1e6)}MB`,
-    mode:
-      spec.id === 'youtube'
-        ? 'アートワークと文字を別々に生成して合成します（文字が最も鮮明）。'
-        : '1枚の画像として一度に描きます（文字は短いほど鮮明になります）。',
+    mode: '背景・人物・文字まで、すべてを1枚の画像として一度に描きます（文字は短いほど鮮明になります）。',
     ui:
       spec.keepClear.length > 0
         ? `${ja.ui ?? spec.keepClear.map((item) => item.name).join('・')}がバナーの上に重なるため、その領域は静かな背景にします。`
@@ -274,17 +273,78 @@ export function studioPageHtml(): string {
   );
 }
 
+/**
+ * Percent complete, tolerating a status.json written before progress existed.
+ *
+ * A finished job is 100 whatever it recorded; a failed one is frozen wherever
+ * it stopped, because pretending a dead job is at 100% is worse than a bar that
+ * simply stops.
+ */
+function progressPercent(status: PipelineStatus): number {
+  if (status.error) return Math.round(status.progress ?? 0);
+  if (status.done) return 100;
+  return Math.round(status.progress ?? 0);
+}
+
+/** Recovery copy must describe the failure that actually happened. */
+function errorRecoveryMessage(error: string): string {
+  if (
+    /Image model returned \d+x\d+|delivers only a \d+x\d+ band|minimum is \d+x\d+/i.test(
+      error
+    )
+  ) {
+    return '画像生成モデルが必要な横長解像度を返しませんでした。文字数が原因ではありません。Studio は横長画像の再生成を自動で試みましたが、規定サイズに届きませんでした。時間をおいて同じ内容でもう一度お試しください。';
+  }
+  if (/safe|crop|clipp|切り取|表示範囲/i.test(error)) {
+    return 'スマートフォン表示範囲に文字または重要な要素が収まりませんでした。掲載する文言を短くするか、要素数を減らしてもう一度お試しください。';
+  }
+  if (/timeout|制限時間|exceeded/i.test(error)) {
+    return '画像生成が制限時間内に完了しませんでした。入力内容はそのままで、時間をおいてもう一度お試しください。';
+  }
+  return '入力内容をご確認のうえ、トップページからもう一度お試しください。問題が続く場合は、エラー内容を制作担当者にお知らせください。';
+}
+
+/**
+ * The result page.
+ *
+ * It shows one thing while the job runs: how far along it is. The timestamped
+ * production record that used to sit here listed model names, child-process
+ * stderr, render warnings and internal stage names — engineering detail that
+ * told the person waiting nothing they could act on, and read as a wall of
+ * errors whenever a run was healthy but noisy. The log is still written to
+ * `studio-requests/<id>/status.json` for diagnosis; it is simply not the
+ * customer's view of their own banner.
+ *
+ * Progress arrives by polling `/api/status/<id>` — a few hundred bytes of JSON
+ * — rather than by reloading the whole document. The old four-second meta
+ * refresh re-downloaded the page, the stylesheet AND both finished banner JPEGs
+ * every four seconds for as long as anyone left the tab open, which on a job
+ * that had already produced its images was megabytes a minute of pure waste and
+ * made the bar visibly stutter. The page now reloads exactly once: when the job
+ * finishes.
+ */
 export function resultPageHtml(status: PipelineStatus, id: string): string {
   const refreshing = !status.done && !status.error;
   const heading = status.error ? '制作を完了できませんでした' : status.done ? 'バナーが完成しました' : 'バナーを制作しています';
-  const logItems = status.log.length > 0
-    ? status.log.map((line) => `<li>${escapeHtml(line)}</li>`).join('')
-    : '<li>制作の準備をしています。</li>';
+  const percent = progressPercent(status);
+  const cap = Math.max(percent, Math.round(status.progressCap ?? percent));
+  /* The client creeps from `percent` toward `cap` on the stage's own clock, so
+     a nine-minute render still shows a bar that moves. */
+  const startedAt = Date.parse(status.stageStartedAt ?? '') || Date.now();
+  const eta = Math.max(1, Math.round(status.stageEtaSeconds ?? 60));
+  const progress =
+    `<section class="status-card progress-card" aria-labelledby="progress-heading">` +
+    `<h2 id="progress-heading">進行状況</h2>` +
+    `<p class="progress-value"><span id="progress-number">${percent}</span><span class="progress-unit">%</span></p>` +
+    `<div class="progress-track" role="progressbar" aria-labelledby="progress-heading" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}" id="progress-bar"` +
+    ` data-from="${percent}" data-cap="${cap}" data-started="${startedAt}" data-eta="${eta}" data-live="${refreshing ? '1' : '0'}" data-id="${escapeHtml(id)}">` +
+    `<i class="progress-fill${status.error ? ' failed' : ''}" style="transform:scaleX(${percent / 100})"></i></div>` +
+    `</section>`;
   const verdict = status.verdict
-    ? `<div class="verdict ${status.verdict === 'PASS' ? 'pass' : 'fail'}">${status.verdict === 'PASS' ? '合格' : '要修正'}</div><p class="score">品質スコア：${Number.isFinite(status.score) ? Math.round(status.score ?? 0) : '—'} / 100</p>`
-    : `<p>${refreshing ? '<span class="pulse"></span>処理が進むと、ここに品質判定が表示されます。' : '品質判定はありません。'}</p>`;
+    ? `<div class="verdict ${status.verdict === 'PASS' ? 'pass' : 'fail'}">${status.verdict === 'PASS' ? '合格' : '要修正'}</div>`
+    : `<p>${refreshing ? '<span class="pulse"></span>完成すると、ここに品質判定が表示されます。' : '品質判定はありません。'}</p>`;
   const error = status.error
-    ? `<div class="error-box"><h2>エラーの内容</h2><p>${escapeHtml(status.error)}</p><p style="margin-top:12px">入力内容と画像をご確認のうえ、トップページからもう一度お試しください。繰り返し発生する場合は、上の制作記録もあわせてご確認ください。</p></div>`
+    ? `<div class="error-box"><h2>エラーの内容</h2><p>${escapeHtml(status.error)}</p><p style="margin-top:12px">${escapeHtml(errorRecoveryMessage(status.error))}</p></div>`
     : '';
   let gallery = '';
   let downloads = '';
@@ -293,8 +353,60 @@ export function resultPageHtml(status: PipelineStatus, id: string): string {
     const full = fileUrl(id, status.files.full);
     const mobile = fileUrl(id, status.files.mobile);
     const guides = fileUrl(id, status.files.guides);
+    const master4k = status.files.master4k
+      ? fileUrl(id, status.files.master4k)
+      : '';
     gallery = `<section class="gallery" aria-label="完成画像"><figure class="banner-frame"><img src="${full}" alt="完成したバナーの全体画像"><figcaption><span>${escapeHtml(PLATFORM_JA[spec.id].name)}（全体）</span><span>${spec.canvas.width} × ${spec.canvas.height}</span></figcaption></figure><figure class="banner-frame"><img src="${mobile}" alt="スマートフォン表示範囲の確認画像"><figcaption><span>スマートフォン表示</span><span>${spec.crops.mobile.width} × ${spec.crops.mobile.height}</span></figcaption></figure></section>`;
-    downloads = `<nav class="downloads" aria-label="ダウンロード"><a class="download" href="${full}" download>バナー全体をダウンロード</a><a class="download" href="${mobile}" download>スマートフォン版をダウンロード</a><a class="download" href="${guides}" download>表示範囲ガイドをダウンロード</a></nav>`;
+    downloads = `<nav class="downloads" aria-label="ダウンロード"><a class="download" href="${full}" download>バナー全体をダウンロード</a>${master4k ? `<a class="download" href="${master4k}" download>4K解像度PNG（必要時は正規化）</a>` : ''}<a class="download" href="${mobile}" download>スマートフォン版をダウンロード</a><a class="download" href="${guides}" download>表示範囲ガイドをダウンロード</a></nav>`;
   }
-  return `${documentStart(`${heading}｜バナースタジオ`, refreshing)}<main class="shell"><header class="result-head"><div><p class="stage">現在の工程：${escapeHtml(status.stage)}</p><h1 class="status-title">${heading}</h1></div><a class="back" href="/">新しい依頼を作成</a></header>${error}<div class="status-grid"${error ? ' style="margin-top:20px"' : ''}><section class="status-card"><h2>制作記録</h2><ol class="log">${logItems}</ol></section><aside class="status-card"><h2>品質判定</h2>${verdict}${downloads}</aside></div>${gallery}${aiNote()}</main></body></html>`;
+  return `${documentStart(`${heading}｜バナースタジオ`, refreshing)}<main class="shell"><header class="result-head"><div><h1 class="status-title">${heading}</h1></div><a class="back" href="/">新しい依頼を作成</a></header>${error}<div class="status-grid"${error ? ' style="margin-top:20px"' : ''}>${progress}<aside class="status-card"><h2>品質判定</h2>${verdict}${downloads}</aside></div>${gallery}${aiNote()}</main><script>
+  (function () {
+    var bar = document.getElementById('progress-bar');
+    var label = document.getElementById('progress-number');
+    if (!bar || !label) return;
+    var fill = bar.querySelector('.progress-fill');
+    var from = Number(bar.dataset.from || 0);
+    var cap = Number(bar.dataset.cap || from);
+    var started = Number(bar.dataset.started || Date.now());
+    var eta = Number(bar.dataset.eta || 60) * 1000;
+    var live = bar.dataset.live === '1';
+    var shownNow = from;
+    function paint() {
+      /* Asymptotic: the bar always moves and never touches the cap, so it
+         cannot claim a stage finished before the server says so. */
+      var elapsed = Math.max(0, Date.now() - started);
+      var value = from + (cap - from) * (1 - Math.exp(-elapsed / eta));
+      var shown = Math.max(shownNow, Math.min(cap, Math.round(value)));
+      shownNow = shown;
+      fill.style.transform = 'scaleX(' + (shown / 100) + ')';
+      bar.setAttribute('aria-valuenow', String(shown));
+      label.textContent = String(shown);
+    }
+    if (cap > from) { paint(); setInterval(paint, 900); }
+    if (!live) return;
+    /* Poll a few hundred bytes of JSON instead of reloading the document and
+       both banner images. The page reloads exactly once, when the job ends. */
+    var polling = false;
+    setInterval(function () {
+      if (polling) return;
+      polling = true;
+      fetch('/api/status/' + encodeURIComponent(bar.dataset.id), { cache: 'no-store' })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (s) {
+          polling = false;
+          if (!s) return;
+          if (s.done || s.error) { window.location.reload(); return; }
+          if (typeof s.progress === 'number' && s.progress > from) {
+            from = s.progress;
+            shownNow = Math.max(shownNow, s.progress);
+            cap = Math.max(from, Number(s.progressCap) || from);
+            started = Date.parse(s.stageStartedAt || '') || Date.now();
+            eta = Math.max(1, Number(s.stageEtaSeconds) || 60) * 1000;
+            paint();
+          }
+        })
+        .catch(function () { polling = false; });
+    }, 3000);
+  })();
+</script></body></html>`;
 }

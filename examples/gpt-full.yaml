@@ -1,8 +1,9 @@
 # Everything by GPT, headlessly, with no API key.
 #
 # A headless Codex job calls built-in GPT Image 2, which paints the artwork,
-# layout and typography into one complete 4K raster. Nothing local is layered
-# on top; the build only resizes and encodes the finished image for YouTube.
+# layout and typography into one complete raster requested at 4K. Nothing local
+# is layered on top; if the built-in tool returns smaller native dimensions, the
+# build performs resolution-only 4K normalization before YouTube delivery.
 
 name: gpt-full
 palette: midnight

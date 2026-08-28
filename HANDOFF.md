@@ -382,3 +382,388 @@ not claim success from typecheck alone.
 Read order before touching generation: `README.md` → `fullbanner.ts` →
 `build.ts` → `platforms.ts` → `canvas.ts` → `output.ts` → `studio/pipeline.ts`
 → `studio/page.ts`.
+
+---
+
+## 7. Phase 2 — poster art direction (2026-08-28, branch `fix/safe-zone-legibility-and-layout`)
+
+Phase 1 on this branch is the geometry half and it is unchanged: platform
+specs, safe zones, crops, head/hero placement, `copyfit` budget enforcement.
+Phase 2 is the visual half, added in `src/ai/artdirection.ts`.
+
+**Why.** Full mode was shipping one sentence of art direction. The output is
+what the supplied Japanese reference set calls out in its own opening —
+全然おしゃれにはなっている、でもよく見るヤツ. Correct, and completely ordinary.
+Nothing in the system described what a good cover actually looks like.
+
+**What was added.**
+
+| Piece | Where |
+|---|---|
+| Five archetypes + band-family gating | `src/ai/artdirection.ts` |
+| `ai.poster` enum (`auto` + five keys) | `src/config/schema.ts` |
+| Block spliced into the full-mode brief | `src/ai/fullbanner.ts` |
+| `ybds posters` | `src/cli.ts` |
+| `ai.poster = 'auto'` stamped; JA art-direction block for the copy planner | `src/studio/pipeline.ts` |
+| Contract section | `AGENTS.md` |
+
+**The load-bearing decision.** The reference sheets are ~4:5 posters; our
+content boxes are 4.3:1 (YouTube), 4.1:1 (X), 2.1:1 (Facebook), 2.2:1
+(WhatsApp) — measured, not assumed, via `ybds posters`. Cover-line stacks,
+vertical Japanese columns and five-across device rows do not survive that
+change of shape. So archetypes declare which family they suit and the furniture
+translates per family. `magazine` is `panel`-only. On `band`, rotated Japanese
+is forbidden outright rather than left to the model's judgement.
+
+**Ordering is a contract, not a style choice.** Phase 2 is emitted after the
+operator's `ai.prompt` and before every Phase 1 rule, so geometry is always the
+later, overriding instruction. Moving it down the brief would let art direction
+argue with the safe zone.
+
+**Verified.** `npm.cmd run typecheck`, `npm.cmd run build`,
+`npm.cmd run verify:platforms` (all four platforms, mode guard and Studio
+stamping pass), and `ybds prompt` on all four platform configs — the block
+renders in the right position, the band/panel wording follows the real aspect,
+and archetype selection varies with the brief (WhatsApp's clinic brief selects
+`street`, the rest default to `giant-type`).
+
+**Still owed: a live build.** Per `AGENTS.md`, a prompt change needs one real
+`ybds build` plus inspection of the full image, the guide overlay and
+`qa/*.mobile.jpg`. That has NOT been run for Phase 2 — no generation was spent.
+Judge the archetypes against a real raster before tuning them further.
+
+---
+
+## 8. Prompt-over-stdin, `poster: none`, batch-merge fix, XANARIO v6 (2026-08-28)
+
+Three system fixes shipped while running the XANARIO final pair:
+
+1. **The Codex prompt now travels over stdin, never argv.** Windows caps a
+   command line at 32,767 chars; the full-mode brief crossed it (35k) and every
+   Studio run died at 41% with `spawn ENAMETOOLONG` before Codex started.
+   `codex exec -- -` reads the brief from stdin, which has no ceiling. Fixed in
+   `fullbanner.ts` and `backend.ts`; comments at both sites say never to move
+   it back into `args`.
+2. **`ai.poster: 'none'`** — when the operator's brief plus an attached
+   reference is a complete LOCKED design language (client canon), the Phase 2
+   archetype and accent opinions must stand down; only the anti-generic floor
+   is emitted. Built for the XANARIO canon, which legitimately runs
+   cobalt+violet+yellow against the one-accent discipline.
+3. **Batch defaults actually merge now.** Two stacked bugs: `resolveBanners`
+   spread was shallow (a banner's `ai:` replaced the whole default block), and
+   worse, `BatchSchema` pre-parsed entries through `BannerSchema.partial()`
+   whose NESTED defaults filled every gap before the merge — so
+   `defaults.ai.poster` could never contribute. Entries now stay raw
+   (`z.record`) and are validated once, post-merge, in `resolveBanners`;
+   settings blocks (`ai`, `fonts`, `export`, `qa`) merge per-field, creative
+   payload still replaces. ZodErrors from that parse are formatted in
+   `load.ts`. Invisible until now only because the schema defaults happen to
+   equal the values batches usually stamp.
+
+Also: the centred-subject prohibition in the full-mode brief is now
+conditional — an art direction that explicitly demands a centred person gets
+the AGENTS.md centred/split-lockup form instead of a contradiction
+(`FULL_PROMPT_REVISION` → v12).
+
+**XANARIO job** (`rio/banner.v6-final.yaml`): client pack mirrored from Drive
+to `rio/drive-pack/` (HANDOFF, canon, identity + face-OK takes, rejection
+lock, locked copy — note `8カ国` full-width カ supersedes the old local
+`ヵ`). Two full-mode YouTube builds (universe-FINAL / founder-FINAL), person
+centered per client lock, 4 refs each (outfit identity, two face-OK takes,
+canon as background), `poster: none`, export png. Repo safe zone (1544×423 @
+508,509) sits inside the client band (1546×423 @ 507,509), so platform QA
+implies client QA. Output → `rio/final/`.
+
+### 8b. Rich-contract type sizes (same day)
+
+Round 1/2 of the XANARIO pair kept spilling the band, and the cause was
+measured, not guessed: the brief's three constraints — verbatim 12-line
+contract, the 47px type floor, the 423px band — are jointly unsatisfiable
+(~590px of stack demanded of a 343px box). Told to do the impossible, the
+model breaks the band, the one constraint QA can never forgive. The client
+canon itself runs its labels at ~18-27px band-equivalent — below our floor —
+so the floor is OUR opinion, not the client's.
+
+Fix: `richContractSizes()` in `copyfit.ts` — when the contract carries extra
+rows (already the `contractHasExtraRows` path), the smallest-line size is
+SOLVED from the actual row model (two-column split around a centred subject,
+chips as stacked pills, stats as numeral+caption grid cells, timeline as one
+row, mission as a heavier close), clamped between an emergency floor
+(0.55 × standard) and the standard floor. `copyBudgetRule` then states those
+sizes plus the ordering rule that matters: THE BAND IS HARD, SIZE IS SOFT.
+The standard four-row path is byte-identical. `FULL_PROMPT_REVISION` → v13.
+XANARIO solves to 26px small / 57px headline — canon reality.
+
+---
+
+## 10. `generate-ad-visual` skill port — the poster lives in the content box (2026-08-28, session -56)
+
+(Numbered 10 because §9 below — placement tolerance, from the parallel
+session -e2 — landed in the same hour. Both are live on this branch.)
+
+The operator supplied the ミニスキル that ships with the same author's note
+article (ChatGPTで「手が止まる」広告ポスターを作るためのプロンプト図鑑 #02): a
+Codex skill, `generate-ad-visual`, whose `SKILL.md` is a creative director's
+rulebook for Japanese ad posters. The instruction was to add it to this system
+**with the poster composed only inside the safe zone.** The skill is paid
+membership content, so its text is not in the repo; the rules are rewritten
+in `src/ai/artdirection.ts` (the one place Phase 2 lives), with the source
+named in the module header.
+
+**What changed.**
+
+| Piece | Where |
+|---|---|
+| Sixth archetype `conversion` (LP誘導型) — the skill's conversion-poster pattern, translated per band family; proof only from contract strings, one offer object, one quiet CTA | `artdirection.ts` `POSTER_ARCHETYPES` |
+| `conversion` signal (membership / course / newsletter / trial / launch, JA+EN) after `street`; `street` gains salon / restaurant / hotel / gym | `pickArchetype` `SIGNALS` |
+| `HIERARCHY_RESTRAINT`, `AD_FAILURE_MODES` — always emitted with an archetype | `artdirection.ts` |
+| `HUMAN_DIRECTION` — only when `mentionsPerson()` (a `role: person` asset or person words in the brief/copy) | `artdirection.ts` |
+| `REFERENCE_MATCHING` — only when a `role: background` asset exists; worded conditionally because that role is also used for plain photo backdrops | `artdirection.ts` |
+| `POSTER_IN_SAFE_ZONE` — emitted LAST in the Phase 2 block, on `poster: none` too; forbids cropped/bleeding type; "scale hero and lockup down together" | `artdirection.ts` |
+| `FULL_PROMPT_REVISION` → v14 (cache key) | `fullbanner.ts` |
+| Copy planner: purpose / one emotion / one hero / tone-to-avoid in `ai.prompt`; no stock poses; design on the content-box premise; no 見切れ文字 | `pipeline.ts` `yamlPrompt` |
+| QA judge: 4b (AI-sample-ad density, no reading order, trust-led offer as sale banner → FAIL); 8 extended to cards/buttons/badges/rules and edge-cut type | `pipeline.ts` `qaPrompt` |
+| Contract | `AGENTS.md` Phase 2 section |
+| Offline proof: archetype selection and block ordering on all four platforms | `scripts/verify-platforms.mjs` §6 |
+
+**Two skill habits deliberately not ported**, because they contradict the
+contract: cropped edge type as a graphic gesture (a clipped glyph is a QA
+failure here) and "put the important Japanese back in Figma/Canva afterwards"
+(full mode adds no local pixel). The skill's 4:5 default and its `#`-free
+composition list were translated through the existing band/panel families
+rather than copied.
+
+**Ordering, restated because it is the whole point.** `POSTER_IN_SAFE_ZONE`
+names the padded content rectangle and states no number; the placement rule
+earlier in the brief and the text-safe rule after it own the edges. The
+block is the last thing in Phase 2 so the model reads "the poster is the
+rectangle" immediately before the rectangle's geometry.
+
+**Verified offline** (see §9 verification note in the session log):
+`npm.cmd run typecheck`, `npm.cmd run build`, `npm.cmd run verify:platforms`
+(now also asserts: a plain brief picks `giant-type` and a membership brief
+picks `conversion` on all four platforms; the poster-in-box line sits between
+`PRIMARY ART DIRECTION:` and the text-safe rule; human direction is emitted
+only when a person is named; reference matching only with a background
+asset), `ybds posters`, and `ybds prompt` on the YouTube example and the
+Facebook cover.
+
+### 10a. Live sample 1 — YouTube `conversion` brief (2026-08-28 21:14, 230s)
+
+Brief: 会員コミュニティ signup, 眼鏡の女性クリエイター, high-key white studio,
+pink accent; eyebrow / headline / support / CTA. Tool returned 1672×941, one
+attempt, the crop-boundary ink gate passed (no clipped-attempt warnings).
+
+**What the skill port got right, visibly:** one hero (headline), the person
+on the right looking into the copy, pink spent exactly twice (underline under
+次の一手 + thin CTA frame), no badges, no props, no collage, scene only outside
+the band, every glyph crisp and complete. This is the デザインだけじゃ、足りない。
+sheet translated to a 4.3:1 strip, and it is not "よく見るやつ".
+
+**What Phase 1 measured, on the delivered 2560×1440** (padded box y 548–891,
+mobile-safe y 508–931):
+
+| Element | Measured | Verdict |
+|---|---|---|
+| Eyebrow top | y=535 | 13px ABOVE the padded top; 27px inside mobile-safe |
+| Hair top | y=528 | 20px ABOVE the padded top; 20px inside mobile-safe |
+| Support line bottom | y=827 | inside |
+| CTA pink frame bottom | y=956 | 65px below padded bottom, **25px below mobile-safe** — the frame is cut in `qa/*.mobile.jpg`; the label itself survives |
+| Whole stack, eyebrow → CTA frame | 421px | padded box is 343px |
+| Frosted band the model painted | y 425–1059, 634px tall, ~15 luma step at both edges | 1.5× the safe band; a visible rectangle (legibility rule 11c fails it) |
+
+**Root cause, not a guess:** the model drew its own frosted band and composed
+the poster to THAT rectangle. Everything is neatly inside the band it painted;
+the band is simply the wrong size. The ink gate passed because a pale pink
+hairline on cream crossing the boundary in two places is far under its 2%
+floor — by design (it is calibrated for glyphs), but it means a cut CTA frame
+is invisible to the CLI path. Studio's judge would have failed it on 8 and
+11c.
+
+**Fix applied** (`FULL_PROMPT_REVISION` → v15): `POSTER_IN_SAFE_ZONE` gained
+"THE RECTANGLE IS INVISIBLE — never paint a panel, band, strip, frosted plate,
+scrim or card to mark the poster area" and an explicit VERTICAL BUDGET line
+(eyebrow top to CTA bottom including any frame, plus the hair top, shorter
+than the rectangle; tighten leading and un-frame the CTA before reducing
+type). The `conversion` archetype's `band` furniture now sets the CTA as a
+plain accent line or underline, never a framed box, because the frame's
+padding is exactly the height a 4.3:1 strip lacks.
+
+### 10b. Live sample 2 — same brief, v15 brief (21:24, 694s, 3 attempts) — FAILED left
+
+The two v15 additions did what they were written to do: **no painted band**
+(scrim edge step 3.7 luma vs 15.5 before — the model composed to the invisible
+rectangle) and **the vertical spill is gone** (hair top 56px inside
+mobile-safe, eyebrow 40px, CTA underline 6px; stack 548→925). But the whole
+lockup slid LEFT: text ink x=487–1328, i.e. 21px past the mobile-safe left
+edge (508) and 61px past the padded left (548). All three attempts clipped
+left (23.6% → 11.6% → 11.6%); the phone crop loses the first character of
+every line. Measured type 34/71/39px — the small ranks shrank under the 47px
+floor, the trap §9 names.
+
+**Root cause is a Phase 1 contradiction, measured, not the archetype:**
+
+| The brief says | Number (YouTube, this copy) |
+|---|---|
+| `copyBudgetRule` / `fittedSizes`: headline 75px on ONE line (budget assumes 86% of the 1464px content box = 1259px, "12 chars per line") | 11 chars × 75px = **825px** wide |
+| `placementRule` text box (stage insets 7.5/4/6% + 62% of stage width, because the subject zone takes the right) | 28.9–57.2% × 42.1–56% = **724px wide × 200px tall** |
+| Four rows of glyphs at the fitted sizes, before any leading | 47+75+47+47 = **216px** in a 200px box |
+
+So the same brief demands a one-line 825px headline inside a 724px box and a
+216px+ stack inside a 200px box. Told the impossible, the model kept the
+right edge and the vertical band (the two constraints stated most loudly) and
+let the left edge go — then shrank type. Same failure class as §8b's rich
+contract, one level down: `copyfit`'s width/height assumptions and
+`placementBoxes()`'s text box disagree whenever a person is present.
+
+Handed to session -e2 (owner of copyfit/placement tonight) with these numbers.
+Two candidate fixes, theirs to choose: (a) `fittedSizes`/`charsPerLine` fit
+against the placement text box (width AND height) instead of 86% of the
+content box, so the budget tells the truth about the room a subject leaves;
+(b) let the headline break at 、 into two lines when the one-line width
+exceeds the text box (COPY_SHAPING already allows it; `maxHeadlineLines: 1`
+forbids it). Phase 2 can add nothing here — the archetype was right, the
+rectangle was invisible, the stack was short; the box the brief drew for the
+words was smaller than the words.
+
+**Until that lands:** on YouTube with a person, keep the headline ≤ 9 chars
+(9 × 75 = 675px < 724px) and every small line short; Studio's judge + fix
+rounds catch the left clip, the CLI gate does too (left 11.6% > 3.5%).
+
+It landed the same night (§9a, v16 → v18 by session -e2: one landing text
+box, budget and fitted sizes solved against it, headline line count chosen
+by fit). Studio was restarted on v17 with an idle check.
+
+### 10c. Phase 2 stops talking about size (folded into v18)
+
+Session -e2 measured two things that were Phase 2's fault, both fixed in
+`artdirection.ts` with no rebuild of my own:
+
+- A brief carrying two voices on headline size — `giant-type`'s "occupy
+  roughly half the content box" / "maximum confident size" beside Phase 1's
+  numbers — oscillated a banner between 16px and 98px lines across takes.
+  Both phrases are gone; dominance is now a RATIO ("largest by an unmistakable
+  jump, at exactly the headline size the placement rules give, never larger")
+  and `HIERARCHY_RESTRAINT` says "dominates" instead of "huge". Constraint 1
+  of the module header (no size voice in Phase 2) now holds literally, not
+  just for pixel values.
+- A pill row plus a keyword row at legal size is ~2000px wide — wider than
+  the band — so it can never share a side column with a person. The
+  `conversion` band furniture no longer wishes for a chip run: proof appears
+  only if the contract carries it AND the budget leaves a row, as two or
+  three chips at the stated small size in the copy column; otherwise none.
+- `POSTER_IN_SAFE_ZONE`'s VERTICAL BUDGET now defers to the single landing
+  TEXT BOX ("fill that box, never overrun it") instead of naming its own
+  margin, so the brief has one landing target, not two.
+
+## 9. Placement tolerance, measured type, MIYAMA #02 (2026-08-28 evening)
+
+Two jobs ran the same night — the XANARIO finals (rio/, rounds 1-6, configs
+v6-v9) and a lecture-channel banner (mirai-skill/, takes 1-10 then v2-v4) —
+and both stalled on the same physics for hours: every generation clipped a
+band edge by a hair. ~50 generations later the findings are unambiguous and
+are now in code, in AGENTS.md and in the auto-memory
+(gpt-image-band-placement):
+
+- Prose geometry, relocation requests and a reference with corrected geometry
+  (canon pre-compressed into the band) all failed every time. References
+  transfer style, not scale.
+- What worked: fewer stacked rows (inline the keyword row with the CTA;
+  description as a side column), then reference the model's OWN take with a
+  concrete percentage shrink, then target the middle four-fifths of the band.
+- What that broke: "clearly-too-small is CORRECT" made the model shrink TYPE.
+  Measured mobile-crop lines were 16/43/20/22px against a 47px floor and
+  looked fine on a monitor. Hence `measureCropTypeSizes()` (note, not gate)
+  and `PLACEMENT_TOLERANCE_RULE` (always paired with the floor).
+- MIYAMA プロンプト図鑑 #02 restates #01's five pillars (already Phase 2);
+  its one new note — the photograph must read as a commissioned shoot, the
+  "ordinary AI image" is itself NG — is appended to `ANTI_GENERIC_RULE`.
+- `FULL_PROMPT_REVISION` → v15. dist/ was rebuilt at 21:22 (by session -56) with all of this in it, and Studio
+  was restarted on that dist; verify:platforms passes against it.
+
+State: mirai v3 (MIYAMA high-key editorial) passed first attempt with nothing
+on any edge, lines 18/49/24/16px; v4 (small ranks doubled) queued. XANARIO
+round 5 was the first take with clean left/right/bottom; round 6 in flight
+with per-option deltas. Rejected rounds are archived under rio/final/round*/.
+
+### 9a. One landing box (same night, after session -56's measurement)
+
+Session -56 measured the contradiction exactly: the placement block handed
+the model a 724x200px text box on YouTube (person beside the copy) while
+copyBudget/fittedSizes sized the type against 86% of the 1464x343 content
+box. Three "aim inside" insets were stacked — content-box padding (40px),
+STAGE_INSET 4%/6% OF THE FRAME (58/86px), then my four-fifths rule — and a
+floor-sized four-row lockup needs ~283px. The model answered the impossible
+brief the only way it could: shrink the type (every take tonight measured
+16-25px small ranks) and let the left edge go.
+
+Fix (copyfit.ts, revision v16):
+- `textBoxCanvasPx()` / `budgetBoxCanvasPx()`: the copy budget, the fitted
+  sizes and the placement block now measure the SAME rectangle. Height is the
+  landing box on every platform; width is the side column on band platforms
+  (YouTube, X) and the content box on panels (Facebook, WhatsApp — a column
+  budget would have forced three-character headlines there).
+- Stage insets: left 7.5% → 4%, top 4% → 2%, bottom 6% → 2.5% (the measured
+  ±30-40px noise, on top of the content-box padding); text column 62% → 66%
+  of the stage; subject box vertical 12-72% → 6-94% (a head never fit the old
+  120px box, so every take ignored it).
+- SMALL_LEADING 1.4 → 1.3; HEIGHT_FILL 0.82 → 0.9 (slack lives in the insets
+  now, not twice); headline minimum 1.6x → 1.25x the floor
+  (`HEADLINE_MIN_SCALE`) so an infeasible fit is reported, not masked.
+- `fittedSizes()` returns `overBudget`/`overBudgetPct`; the brief says the
+  truth ("about N% taller than the text box — sizes stay, height comes from
+  layout") and `build.ts` warns `copy: …` before spending a generation.
+- Planner ceiling: headline chars at 1.6x the floor (YouTube 12 → 9), with
+  `giantHeadlineChars` (6) telling the Studio planner where the giant size
+  begins; the Japanese rule now says four rows cost the headline its size.
+- PLACEMENT_TOLERANCE_RULE reworded: "fill the TEXT BOX, no smaller, no
+  larger" — one target instead of three.
+
+Resulting YouTube numbers: landing box 832x279px; floor 47 / headline 103;
+4 rows (eyebrow, headline, support, CTA) fit at 59/47; the mirai 5-row
+contract is 24% over at the floor, which is exactly why its keyword row had
+to join the CTA line. dist/ rebuild + Studio restart pending the round-6
+build exit (never swap dist under a live cli.js; check Studio idle first).
+
+Follow-up after the first v16 rebuild: verify:platforms failed its own
+invariant ("copy budget promises fewer than eyebrow + support + CTA") on
+YouTube, Facebook and X — the honest budget said only two small rows fit
+beside a 2.2x headline. The invariant is right; the 2.2x assumption never
+was (three floor rows + a 103px headline is ~301px, more than any landing
+box). The budget now counts rows at the GUARANTEED headline size, 1.6x the
+floor (`headlinePx`, 75px on YouTube) and exposes `giantHeadlinePx` (103px)
+as what short copy earns; `lineSlots` no longer applies HEIGHT_FILL (the
+landing box already carries the margin) and HEIGHT_FILL is 0.96 for fitted
+sizing. Result: YouTube guarantees four rows at 75/47, X at 67/42, Facebook
+99/62, WhatsApp 134/84; a short four-row contract fits at 74/47 with no
+over-budget flag; verify:platforms passes on all four. Studio restarted on
+this dist after the idle check (no children, newest request done).
+
+v17: `richContractSizes()` now solves against `budgetBoxCanvasPx().height`
+too (it still read the content box — the last holdout). First live run of the
+v16 instrumentation, mirai v4: `copy:` warned 16% over before generating;
+`type:` measured 30/74/37/25px; the model set the headline at exactly the
+guaranteed 74px and spilled LEFT — a 16-character headline at 74px is 1184px
+in an 832px column. The lever is copy, not wording: v5 drops the eyebrow row
+(YouTube prints the channel name under the banner) and breaks the headline
+at the 、 into two lines at ~one sixth of the band height.
+
+XANARIO rounds 6-8 (configs v9-v11): round 6 universe measured top 4.7% only
+(hair tips + one decorative dot) — the closest XANARIO take of the night; a
+small nudge in round 7 re-rolled it to top 20 / bottom 32. The copy: warning
+now quantifies the job: universe ~130%, founder ~85% over the landing box at
+the repo floor (the canon runs 18-27px; sizes yield, the band cannot). Round
+8 keeps round-6 universe as reference with a larger step and switches founder
+to the arrangement lever (one row of four pills, one row of four stats,
+mission on one line) — the only lever that ever passed. Rejects archived in
+rio/final/round{6,7}/. Studio was restarted on the v17 dist (idle-checked).
+
+v18: `fittedSizes()` chooses one or two headline lines by whichever gives the
+larger size under both width and height (it used to take the line count from
+the budget's character ceiling, then clamp a width-bound single line to 59px
+the column could not hold). mirai v5 measured 98/97/34px — the giant-type
+archetype's "half the content box" out-shouted the Phase-1 sizes — so v6 sets
+`poster: none`, references the geometry-clean v3, and is three rows: a
+two-line headline (63px fitted), support, CTA pill. The keyword row is out
+of the raster too: pill + 25 characters inline is 37 units ≈ 2000px at the
+47px floor, wider than the band. Rebuild + verify chained after round 8.

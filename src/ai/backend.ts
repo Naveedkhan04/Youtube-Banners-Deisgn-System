@@ -132,7 +132,8 @@ async function generateHeadless(req: BackgroundRequest): Promise<Buffer | null> 
     '--output-last-message',
     lastMessage,
     '--',
-    prompt,
+    /* `-` reads the prompt from stdin; see the stdin write below. */
+    '-',
   ];
 
   try {
@@ -141,8 +142,16 @@ async function generateHeadless(req: BackgroundRequest): Promise<Buffer | null> 
         cwd: process.cwd(),
         shell: false,
         windowsHide: true,
-        stdio: ['ignore', 'pipe', 'pipe'],
+        stdio: ['pipe', 'pipe', 'pipe'],
       });
+      /* Same reason as the full-mode runner: a Windows command line stops at
+         32767 characters, and a prompt is the one argument here that grows
+         without bound. Hand it over on stdin so it can never fail with
+         ENAMETOOLONG. */
+      child.stdin.on('error', () => {
+        /* Child exited before the write drained; the exit code reports it. */
+      });
+      child.stdin.end(prompt, 'utf8');
       let stderr = '';
       const timer = setTimeout(() => child.kill(), 900_000);
       child.stdout.on('data', () => undefined);

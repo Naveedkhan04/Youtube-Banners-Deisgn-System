@@ -194,6 +194,105 @@ Also the reference model for the other three: same rules, platform numbers.
   the crop when the delivered banner was actually fine.
 - Drop shadows and glow may refine an already-legible edge; they may never be
   used to manufacture legibility that the tonal relationship does not provide.
+- Placement is noisy, so the target is smaller than the band. GPT Image 2
+  places a lockup with roughly ±30-40px of vertical noise per generation
+  (measured over ~50 generations on 2026-08-28); a cluster drawn to fill the
+  band exactly clips an edge in most of them. There is therefore exactly ONE landing target: the placement
+  TEXT BOX, already inset inside the band by the measured noise. The copy
+  budget, the fitted sizes and the placement block all measure against that
+  same rectangle (`textBoxCanvasPx()` in `src/core/copyfit.ts`) — they used
+  to size against a box a third larger than the one the model was told to
+  use, which made every brief self-contradictory. `PLACEMENT_TOLERANCE_RULE`
+  says "fill the text box, no smaller, no larger" TOGETHER with the type
+  floor, because told only that "smaller is safe" the model shrinks the type,
+  not the margins. Row count is the real lever: a fifth or sixth stacked row
+  never passed; converting rows to side columns and inline joins (a label row
+  beside the CTA on one baseline) did, first attempt.
+- Type size is measured, not eyeballed. `measureCropTypeSizes()` in
+  `src/export/output.ts` scans the delivered mobile crop for text-like row
+  bands and reports every full-mode build's line heights against the floor
+  (`type: …` warning). It is a note, not a gate — a row scan cannot tell a
+  kana line from a mixed-weight one — but two covers cleared the boundary gate
+  with 16-22px lines that nobody caught by eye, so the number is always shown.
+
+## Poster art-direction contract (Phase 2)
+
+Phase 1 is everything above: canvas, safe zones, crops, head placement, copy
+budget, legibility. It decides where ink may land and how small it may get.
+Phase 2 decides what the cover looks like, and it lives in one file —
+`src/ai/artdirection.ts`. Do not scatter visual direction anywhere else.
+
+- The vocabulary is six archetypes — `giant-type` (巨大タイポ), `magazine`
+  (雑誌表紙風), `street` (都市型), `module-grid` (反復分割), `app-showcase`
+  (アプリ広告) and `conversion` (LP誘導型) — derived from the Japanese poster
+  reference set and its author's `generate-ad-visual` skill. `ybds posters`
+  prints them and shows which platform can hold which. `conversion` is the
+  landing-ad pattern for memberships, courses, newsletters, trials and
+  launches: one person or product, the headline opposite, ONE offer object
+  (card, device or the product), proof only from contract strings, one quiet
+  CTA. On a `band` the offer object IS the hero — never a third island.
+- **The poster is the content box.** Every element that makes the cover an
+  ad — hero, headline, every line, card or device, proof modules, CTA, brand
+  mark, badges, rules, underlines — is composed INSIDE the padded content
+  rectangle as one finished, self-contained poster. Outside it only the scene
+  continues (colour field, light, texture, out-of-focus environment): no
+  glyph, face, hand, product, card, button, badge or focal point. Cropped or
+  bleeding edge type is forbidden — a clipped glyph is a QA failure, never a
+  gesture. If hero and lockup do not both fit with margin they scale down
+  TOGETHER; the hero is never pushed into the bleed to buy room for type.
+  `POSTER_IN_SAFE_ZONE` states this by name only (no number), is emitted LAST
+  in the Phase 2 block so it hands straight over to the geometry rules, and
+  is emitted on `poster: none` too.
+- The ad-visual craft blocks ported from the `generate-ad-visual` skill on
+  2026-08-28 — `HIERARCHY_RESTRAINT` (one true hero, the brand → copy →
+  subject → value → proof → CTA reading order, one typographic master, a
+  furniture count, one controlled hook), `HUMAN_DIRECTION` (emitted only when
+  the brief or a `role: person` asset calls for a person: no stock poses,
+  natural texture, brand colour as atmosphere not costume, physical logic),
+  `REFERENCE_MATCHING` (emitted only with a `role: background` asset: match
+  the layout skeleton, weight order, function, medium and finish; never the
+  topic, colours or words) and `AD_FAILURE_MODES` (directions rejected before
+  rendering) — are rewritten in this repository's voice. The skill is paid
+  membership content: never commit its text verbatim. Two of its habits are
+  deliberately NOT ported because they contradict this contract: cropped
+  edge type, and "fix the Japanese in Figma/Canva afterwards".
+- **Phase 1 always overrides Phase 2.** `artDirectionRules()` is emitted after
+  the operator's `ai.prompt` and before every safe-zone, placement and
+  copy-budget rule, so the geometry block is always the later instruction. Do
+  not move it further down the brief.
+- **Phase 2 never restates a number Phase 1 owns.** No canvas size, no safe
+  rectangle, no minimum type size. It reads the content box's aspect only, to
+  choose a band family.
+- Content boxes fall into two families: `band` (>= 3:1 — YouTube 4.3:1, X
+  4.1:1) and `panel` (Facebook 2.1:1, WhatsApp 2.2:1). The reference sheets are
+  ~4:5 posters, so their furniture must be **translated, not copied**: on a
+  `band` a vertical Japanese sidebar becomes a hairline rule plus one
+  horizontal label, and rotated Japanese text is forbidden outright. Only
+  `panel` platforms may stack cover lines or set a vertical column.
+- One accent does the work: near-neutral field, the accent in at most three
+  places at roughly 5-10% of the visible area, the secondary accent used once
+  and quietly. Rainbow gradients and multi-hue glows are rejected.
+- The NG list (`ANTI_GENERIC_RULE`) is contractual, not advisory. Lens flares,
+  sparkle bursts, glossy bevels, neon rim glow, stock-thumbnail composition,
+  decorative English filler and the visible AI tells are all banned by name,
+  because "make it premium" reliably produces exactly those.
+- `ai.poster` selects an archetype; `auto` (the default) runs the heuristic in
+  `pickArchetype()`. **Studio stamps `auto` in `enforceAiContract()`** — the
+  archetype is chosen in code from the platform geometry and the finished copy,
+  never by the copy model, for the same reason backend and mode are stamped.
+  Naming an archetype a platform cannot hold is allowed for a human operator,
+  and the brief then says so explicitly instead of silently substituting.
+- Copy *shaping* (where a Japanese line breaks, which clause takes the stress)
+  belongs to Phase 2; copy *volume* belongs to `copyfit`. Neither may restate
+  the other.
+- Studio carries the same craft through both ends of its pipeline: the copy
+  planner is told to put the ad's purpose, one target emotion, one hero and
+  the tone to avoid into `ai.prompt`, to avoid stock poses when a person is
+  drawn, and to design on the premise that the poster ends at the content
+  box; the QA judge fails "AI sample ad" density with no reading order or a
+  trust-led offer shouting like a sale banner (4b), and treats poster
+  furniture or edge-cut type outside the padded box exactly like clipped text
+  (8).
 
 ## Product/subject enrichment contract
 
@@ -260,6 +359,27 @@ Also the reference model for the other three: same rules, platform numbers.
   validation.
 - `src/build.ts` must short-circuit full mode before local asset/template/font/
   Chromium processing.
+- **`checkCropBoundaryInk()` in `src/export/output.ts` is a measured gate, not
+  an opinion, and it runs on every full-mode build.** It reads the four boundary
+  lines of `spec.crops.mobile` in the DELIVERED canvas and reports the fraction
+  that looks like designed ink — near-white, or vivid, and in either case
+  carrying a >90 luma step within 8px, which photography does not. Above 3.5%
+  the banner is rejected: a phone will cut those characters. Between 2% and
+  3.5% it passes with a borderline note worth a human glance.
+  - The thresholds were calibrated on eight real deliveries of one brief, with
+    the verdicts assigned by eye BEFORE the numbers were read. All eight agree.
+    Do not retune them from a single new sample; add samples first.
+  - The old `checkSafeZone()` passed full mode unconditionally, arguing a flat
+    raster cannot separate artwork from text. True of the whole canvas, false of
+    the one line that matters — "is there designed material lying ON the cut
+    line" is a far narrower question and it has a clean answer.
+  - The CLI fails the run on a rejection (artefacts are still written, so the
+    failure can be looked at). `--allow-clipped` keeps exit 0 for callers that
+    judge and regenerate themselves; Studio passes it.
+  - **In Studio the gate overrules the vision judge.** A measured PASS from the
+    judge on a banner the gate rejected is forced to FAIL, because a model
+    reading the wide canvas is exactly what kept calling clipped covers
+    acceptable. The judge's own findings are kept and the measured one added.
 - `src/studio/pipeline.ts` must inspect both the full banner and real mobile
   crop. PASS requires exact/readable Japanese, complete safe-zone containment,
   and premium visual quality.

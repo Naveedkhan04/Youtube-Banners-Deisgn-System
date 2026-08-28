@@ -15,6 +15,11 @@ import { TEMPLATES } from './templates/index.js';
 import { PALETTES } from './core/tokens.js';
 import { FONT_REGISTRY } from './core/fonts.js';
 import { CANVAS, TEXT_SAFE, SAFE_ZONES } from './core/canvas.js';
+import {
+  POSTER_ARCHETYPES,
+  bandFamily,
+  describeArchetypes,
+} from './ai/artdirection.js';
 import { PLATFORMS, planGenerationFrame, resolvePlatform } from './core/platforms.js';
 
 loadLocalEnv();
@@ -34,6 +39,10 @@ program
   .option('-o, --out <dir>', 'override the output directory')
   .option('--only <name>', 'build just one named banner from a batch config')
   .option('--qa', 'also write crop guides and per-surface crops')
+  .option(
+    '--allow-clipped',
+    'report a clipped phone crop without failing the run — for callers like Studio that judge and regenerate themselves'
+  )
   .description('Render banners from a config file')
   .action(async (configPath: string, opts) => {
     const started = Date.now();
@@ -94,7 +103,17 @@ program
             `ok  ${mb} MB  q${result.export.quality}\n`
           );
           for (const w of result.warnings) console.log(`      warn: ${w}`);
+          if (result.master4k) {
+            console.log(`      4k master: ${path.relative(process.cwd(), result.master4k)}`);
+          }
           if (!result.safeZone.ok) {
+            /* The artefacts are already on disk so the failure can be looked
+               at, but the exit code must say the banner is not deliverable —
+               shipping a cover with its first character cut off, quietly, is
+               the whole problem this gate exists to stop. */
+            if (!opts.allowClipped) failures++;
+            console.log(`      safe-zone: FAILED — ${result.safeZone.note}`);
+          } else if (!result.safeZone.note.startsWith('nothing designed')) {
             console.log(`      safe-zone: ${result.safeZone.note}`);
           }
           if (result.qaOverlay) console.log(`      qa: ${path.relative(process.cwd(), result.qaOverlay)}`);
@@ -282,6 +301,31 @@ program
       for (const note of spec.display) console.log(`  note        ${note}`);
     }
     console.log();
+  });
+
+program
+  .command('posters')
+  .description('List Phase 2 poster archetypes and which platforms can hold them')
+  .action(() => {
+    console.log('\nPoster archetypes (ai.poster; default `auto` picks one)');
+    for (const line of describeArchetypes()) console.log(`  ${line}`);
+    console.log('\nWhat each platform can hold');
+    for (const spec of Object.values(PLATFORMS)) {
+      const aspect = (spec.contentBox.width / spec.contentBox.height).toFixed(1);
+      const family = bandFamily(spec);
+      const usable = POSTER_ARCHETYPES.filter((a) => a.suits.includes(family))
+        .map((a) => a.key)
+        .join(', ');
+      console.log(
+        `  ${spec.id.padEnd(9)} content box ${aspect}:1  ${family.padEnd(5)}  ${usable}`
+      );
+    }
+    console.log(
+      '\n  `band` boxes are too short for stacked cover lines or vertical Japanese;'
+    );
+    console.log(
+      '  naming an archetype they cannot hold still works, but the brief says so.\n'
+    );
   });
 
 program

@@ -521,3 +521,43 @@ export function describePlatform(spec: PlatformSpec): string {
     `(${spec.textSafe.x}, ${spec.textSafe.y})`
   );
 }
+
+/**
+ * The part of an arbitrary source raster that survives the delivery resize.
+ *
+ * `exportBanner` scales the source to the platform canvas with sharp's `cover`
+ * fit, so whichever axis is proportionally longer is trimmed away. This mirrors
+ * that arithmetic, and it is the ONLY honest way to judge whether a generated
+ * raster carries enough resolution: the built-in image tool spends a roughly
+ * fixed pixel budget on whatever aspect it decides to return, so the raw
+ * width/height of the file says very little about what reaches the cover.
+ *
+ * Facebook is the case that proves it. A 2035x773 raster looks short next to a
+ * 16:9 1672x941 one, but it yields a 2031x773 Facebook band against the other's
+ * 1672x636 — more delivered pixels, not fewer. A flat 1600x900 test rejected it
+ * outright, and made X (3:1) close to unsatisfiable: 900px tall at 3:1 needs
+ * 2700px of width, more than the tool ever returns.
+ */
+export function deliveryBandFor(source: Size, canvas: Size): Size {
+  const aspect = canvas.width / canvas.height;
+  return source.width / source.height >= aspect
+    ? { width: Math.floor(source.height * aspect), height: source.height }
+    : { width: source.width, height: Math.floor(source.width / aspect) };
+}
+
+/**
+ * Smallest delivery band worth accepting, per platform.
+ *
+ * YouTube's hand-picked 1600x900 recovery floor is 62.5% of its 2560x1440
+ * canvas. Every platform inherits that one ratio rather than gaining a second
+ * set of magic numbers, so the tolerance for upscaling is identical everywhere
+ * and YouTube's historic floor is unchanged to the pixel.
+ */
+export const MIN_DELIVERY_FRACTION = 0.625;
+
+export function minDeliveryBand(spec: PlatformSpec): Size {
+  return {
+    width: Math.round(spec.canvas.width * MIN_DELIVERY_FRACTION),
+    height: Math.round(spec.canvas.height * MIN_DELIVERY_FRACTION),
+  };
+}

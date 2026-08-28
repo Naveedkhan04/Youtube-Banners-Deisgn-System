@@ -209,7 +209,12 @@ async function handle(request: IncomingMessage, response: ServerResponse): Promi
     const id = safeId(resultMatch[1]);
     let status: PipelineStatus;
     try { status = await readStatus(id); }
-    catch { status = { stage: '受付', log: ['依頼を受け付け、制作の準備をしています。'], done: false }; }
+    catch {
+      /* status.json lands a moment after the request is accepted, so the first
+         page load routinely arrives here. Start the bar rather than showing an
+         empty one. */
+      status = { stage: '受付', log: ['依頼を受け付け、制作の準備をしています。'], done: false, progress: 2, progressCap: 6, stageEtaSeconds: 15 };
+    }
     sendHtml(response, 200, resultPageHtml(status, id));
     return;
   }

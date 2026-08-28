@@ -33,9 +33,14 @@ export async function loadConfig(configPath: string): Promise<LoadedConfig> {
     );
   }
 
-  let config;
+  /* Batch banners are validated inside resolveBanners (after the defaults
+     merge), so its ZodError needs the same designer-readable formatting as
+     the top-level parse. */
+  let outDir: string;
+  let banners: Banner[];
   try {
-    config = ConfigSchema.parse(parsed);
+    const config = ConfigSchema.parse(parsed);
+    ({ outDir, banners } = resolveBanners(config));
   } catch (err) {
     if (err instanceof ZodError) {
       throw new Error(
@@ -44,8 +49,6 @@ export async function loadConfig(configPath: string): Promise<LoadedConfig> {
     }
     throw err;
   }
-
-  const { outDir, banners } = resolveBanners(config);
   const configDir = path.dirname(abs);
 
   for (const banner of banners) {

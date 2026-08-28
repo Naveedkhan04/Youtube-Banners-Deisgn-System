@@ -7,6 +7,12 @@ import { fileURLToPath } from 'node:url';
 import { loadConfig } from '../config/load.js';
 import { resolveCodex } from '../ai/backend.js';
 import { resolvePlatform, type PlatformId } from '../core/platforms.js';
+import {
+  checkContentFits,
+  copyBudget,
+  copyBudgetRuleJa,
+  fitContentToBudget,
+} from '../core/copyfit.js';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { storeGeneratedBanner } from "./upload-mcp.js";
 
@@ -14,6 +20,8 @@ export interface PipelineFiles {
   full: string;
   mobile: string;
   guides: string;
+  /** Lossless 3840x2160 resolution master; full mode only. */
+  master4k?: string;
 }
 
 export interface PipelineStatus {
@@ -29,6 +37,18 @@ export interface PipelineStatus {
   /** The hosted copy of the finished banner. Null when it could not be stored. */
   storedUrl?: string | null;
   storedKey?: string | null;
+  /**
+   * How far along the job is, 0-100. This is the ONLY progress the result page
+   * shows: stage names, the timestamped log and render warnings are engineering
+   * detail that told a customer nothing. They stay in status.json.
+   */
+  progress?: number;
+  /** Ceiling the page may creep toward while the current stage runs. */
+  progressCap?: number;
+  /** When the current stage began, so the page can animate between the two. */
+  stageStartedAt?: string;
+  /** Roughly how long the current stage takes. */
+  stageEtaSeconds?: number;
 }
 
 interface StoredFile {
@@ -150,8 +170,70 @@ function addLog(status: PipelineStatus, message: string): void {
   status.log.push(`[${timestamp()}] ${message}`);
 }
 
-async function enterStage(id: string, status: PipelineStatus, stage: string, message: string): Promise<void> {
+/**
+ * Progress, expressed once.
+ *
+ * A stage owns a band rather than a point, because the two long stages
+ * (rendering and judging) are minutes of silence and a bar frozen on one number
+ * reads as a hung job. The page creeps from `floor` toward `cap` on the stage's
+ * own clock and never reaches it, so the bar always moves and never lies.
+ */
+interface ProgressStep {
+  floor: number;
+  cap: number;
+  etaSeconds: number;
+}
+
+const PROGRESS_STEPS: Record<string, ProgressStep> = {
+  受付: { floor: 3, cap: 8, etaSeconds: 15 },
+  参考画像分析: { floor: 10, cap: 18, etaSeconds: 90 },
+  コピー生成: { floor: 20, cap: 33, etaSeconds: 150 },
+  設定検証: { floor: 35, cap: 39, etaSeconds: 30 },
+  レンダリング: { floor: 41, cap: 70, etaSeconds: 540 },
+  品質テスト: { floor: 73, cap: 79, etaSeconds: 150 },
+  完了: { floor: 100, cap: 100, etaSeconds: 1 },
+};
+
+/** Where the tail of the bar starts, i.e. what the fix rounds share. */
+const FIX_ROUND_FLOOR = 80;
+const FIX_ROUND_CEILING = 99;
+
+/**
+ * Fix rounds re-enter stages the bar has already passed. They are given the
+ * unspent tail instead, so a correction never looks like the job restarted.
+ */
+function progressStep(stage: string, round: number): ProgressStep | undefined {
+  const base = PROGRESS_STEPS[stage];
+  if (!base || round <= 0) return base;
+  if (stage !== 'レンダリング' && stage !== '品質テスト') return base;
+  const span = (FIX_ROUND_CEILING - FIX_ROUND_FLOOR) / (MAX_FIX_ROUNDS * 2);
+  const index = (round - 1) * 2 + (stage === '品質テスト' ? 1 : 0);
+  const floor = FIX_ROUND_FLOOR + span * index;
+  return {
+    floor: Math.round(floor),
+    cap: Math.round(floor + span),
+    etaSeconds: base.etaSeconds,
+  };
+}
+
+function applyProgress(status: PipelineStatus, stage: string, round: number): void {
+  const step = progressStep(stage, round);
+  if (!step) return;
+  status.progress = Math.max(status.progress ?? 0, step.floor);
+  status.progressCap = Math.max(status.progress, step.cap);
+  status.stageStartedAt = new Date().toISOString();
+  status.stageEtaSeconds = step.etaSeconds;
+}
+
+async function enterStage(
+  id: string,
+  status: PipelineStatus,
+  stage: string,
+  message: string,
+  round = 0
+): Promise<void> {
   status.stage = stage;
+  applyProgress(status, stage, round);
   addLog(status, message);
   await persist(id, status);
 }
@@ -306,11 +388,24 @@ async function studioLlm(opts: {
  * after every fix round. Only `content`, `palette` and `ai.prompt` are the
  * model's to choose.
  */
-const STUDIO_MODE = 'layered';
+/**
+ * One complete raster, on every platform.
+ *
+ * YouTube used to run `layered`: artwork and typography generated separately
+ * and composited locally. Sharper type on the one canvas bigger than what the
+ * image tool returns — but it is, literally, adding the text separately, which
+ * the full-mode architecture forbids and the user ruled against. The cost is
+ * stated rather than hidden: on YouTube the canvas is a ~1.5x enlargement of
+ * the raster, and `build.ts` warns with the measured factor.
+ */
+const STUDIO_MODE = 'full';
 /** Images come from the logged-in Codex CLI driving GPT Image 2. */
 const STUDIO_BACKEND = 'headless';
 const STUDIO_REPAIR = 1;
-const MAX_FIX_ROUNDS = 1;
+/* Two corrective regenerations after the first attempt, which is what
+   AGENTS.md has always promised. The code allowed one, so a job one round from
+   converging was reported as a failure. */
+const MAX_FIX_ROUNDS = 2;
 
 /**
  * Layered mode places the typographic lockup by arithmetic on YouTube's
@@ -319,16 +414,19 @@ const MAX_FIX_ROUNDS = 1;
  * `layered` on a Facebook request would fail the build after the copy stage,
  * minutes in, for a reason the user could not act on.
  */
-function studioMode(platform: PlatformId): 'layered' | 'full' {
-  return platform === 'youtube' ? STUDIO_MODE : 'full';
+function studioMode(_platform: PlatformId): 'layered' | 'full' {
+  return STUDIO_MODE;
 }
 
 /** Exported so `scripts/verify-platforms.mjs` can prove the stamping offline. */
 export function enforceAiContract(
   yamlText: string,
-  request?: StudioRequest
+  request?: StudioRequest,
+  /** Filled with what the copy budget removed, so the caller can report it. */
+  droppedOut?: string[]
 ): string {
   const document = (parseYaml(yamlText) ?? {}) as Record<string, unknown>;
+  let droppedCopy: string[] = [];
   const spec = requestPlatform(request ?? ({} as StudioRequest));
   const ai = (document.ai ?? {}) as Record<string, unknown>;
   // The platform is the user's choice from the form, never the copywriter's.
@@ -338,7 +436,28 @@ export function enforceAiContract(
   ai.quality = 'high';
   ai.cache = true;
   ai.repair = STUDIO_REPAIR;
+  /* The poster archetype is picked in code from the platform's box shape and
+     the finished copy (`pickArchetype`), never by the copy model — same reason
+     mode and backend are stamped above. `auto` is the instruction to run that
+     heuristic; a value the model invented would just be an unverified guess
+     that could name a shape this platform cannot hold. */
+  ai.poster = 'auto';
   document.ai = ai;
+  /* Copy volume is a geometric fact, and a prompt is a suggestion — the same
+     lesson as the mode/backend stamping above. In full mode the cover holds an
+     eyebrow, the headline, a support line and a CTA; anything past that forces
+     every line below the legibility floor and pushes the block into the
+     reserved margin strips. Decorative blocks that do not fit are removed HERE,
+     in the one window the contract allows: before `content` becomes verbatim.
+     The message itself is never touched. */
+  if (ai.mode === 'full' && document.content && typeof document.content === 'object') {
+    const fitted = fitContentToBudget(
+      document.content as Record<string, unknown>,
+      copyBudget(spec)
+    );
+    document.content = fitted.content;
+    droppedCopy = fitted.dropped;
+  }
   /* The copy model invents phantom asset paths (e.g. bg_ai_stage.jpg) when no upload
      exists. Layered mode then fails before image generation. Only real uploads
      may appear in assets; everything else is dropped. */
@@ -355,6 +474,7 @@ export function enforceAiContract(
       }
       return asset;
     });
+  if (droppedOut) droppedOut.push(...droppedCopy);
   return stringifyYaml(document);
 }
 
@@ -373,6 +493,37 @@ function fencedYaml(text: string): string {
 function correctedYaml(text: string): string {
   const fenced = text.match(/```(?:ya?ml)?\s*([\s\S]*?)```/i);
   return (fenced?.[1] ?? text).trim() + '\n';
+}
+
+function assertStudioCopyFits(yamlText: string, request: StudioRequest): void {
+  const document = (parseYaml(yamlText) ?? {}) as Record<string, unknown>;
+  const content =
+    document.content && typeof document.content === 'object'
+      ? (document.content as Record<string, unknown>)
+      : {};
+  const violations = checkContentFits(content, copyBudget(requestPlatform(request)));
+  if (violations.length === 0) return;
+  throw new Error(
+    `文字量が安全表示範囲を超えています: ${violations
+      .map((item) => `${item.field} ${item.units}/${item.limit}文字`)
+      .join('、')}。意味を保ったまま短くしてください。`
+  );
+}
+
+function appendGenerationFix(
+  yamlText: string,
+  request: StudioRequest,
+  heading: string,
+  fixes: string[]
+): string {
+  const document = (parseYaml(yamlText) ?? {}) as Record<string, unknown>;
+  const ai = (document.ai ?? {}) as Record<string, unknown>;
+  const previousDirection = typeof ai.prompt === 'string' ? ai.prompt.trim() : '';
+  ai.prompt = [previousDirection, heading, ...fixes.map((fix) => `- ${fix}`)]
+    .filter((line) => line.length > 0)
+    .join('\n');
+  document.ai = ai;
+  return enforceAiContract(stringifyYaml(document), request);
 }
 
 function yamlPrompt(request: StudioRequest, analysis: ReferenceAnalysis | undefined): string {
@@ -399,6 +550,24 @@ ${ja.name}（${ja.where}）
 ${keepClear ? `アプリのUIが上に重なる領域: ${keepClear}。この付近には重要な要素を置けません。` : 'アプリのUIがバナーに重なることはありません。'}
 ${ja.note}
 文字が入る枠は媒体ごとに大きく異なります。上の枠に無理なく収まる分量まで、コピーを絞り込んでください。
+
+【この媒体で使える文字量（幾何学的な上限。守らないと必ず不合格になります）】
+${copyBudgetRuleJa(spec).map((line) => `・${line}`).join('\n')}
+文字を小さくして詰め込むことは禁止です。スマートフォンで読めない文字は、無いのと同じです。
+【短くするのは可、作り出すのは不可】
+上限に収めるために利用者の文章を短くする・要点だけ残す・自然な日本語に整えることは許可されています。しかし、利用者が書いていない主張・スローガン・キャッチコピー・CTAを新しく作ってはいけません。content の各行は、必ず利用者の【掲載したい内容】または【チャンネル名 / ブランド名】に書かれている言葉から導いてください。収まらない項目は、作り替えるのではなく落としてください。
+
+【デザインの方向性（広告っぽさ・AIっぽさを消すための指針）】
+・見出しは一目で読み切れる話し言葉にしてください。長い漢語の複合名詞を並べた見出しは不合格です。
+・見出しの中で強調する語は1つだけ選んでください。約束の中心になる語を選び、ブランド名は選ばないでください。
+・改行は文節・助詞の切れ目（読点のあと、は／が／を／で のあと、述語の前）で行い、単語・複合名詞・数量表現の途中では絶対に折らないでください。
+・「、」「。」は語り口をつくる要素です。利用者の文章にある約物は残し、新しく足さないでください。
+・補足文は見出しを平易に言い換える一文、CTAは次の行動を表す短い動詞表現にしてください。見出しと同じ言い回しを繰り返さないでください。
+・配色は主役の1色だけを効かせます。背景はほぼ無彩色か淡い一色にし、彩度の高い色を全面に敷かないでください。
+・ai.prompt には次を避ける指示を必ず含めてください：レンズフレア、キラキラ、放射状の光、立体的なベベル、過剰な発光、意味のない英字の飾り、いかにも素材写真らしい構図。
+・ai.prompt には、この広告の目的（認知／購入／登録／来店／ダウンロードのいずれか）、狙う感情を1つ、主役を1つ（見出し・人物・商品・オファーのいずれか）、避けたい雰囲気を必ず書いてください。主役以外の要素はすべて主役を支える脇役にし、カード・小物・モックアップ・バッジ・矢印を並べて迫力を出す「AI広告サンプル」的な密度は禁止です。
+・人物を描く場合は、頬杖・見出しを指差す・タイピングの真似・腕組みの作り笑い・脈絡のないカメラ目線といった素材写真的ポーズを避け、視線と身体の向きと手をオファーや場面に結びつける指示を ai.prompt に入れてください。肌・髪・布の質感は自然に、ブランド色は衣装ではなく空気感として使わせてください。
+・ポスターの要素（人物・見出し・補足・カード・CTA・ブランド表記・バッジ）はすべて「文字が入る枠」の内側で完結させ、枠の外は切り取られる背景（色面・光・質感・ぼけた環境）だけにする前提で設計してください。見出しを画面端で切る演出（見切れ文字）は禁止です。
 
 【ユーザーの要望】
 ${request.brief}
@@ -449,7 +618,32 @@ person 種別は role: person にし、ファイル名に「cut」が含まれ�
 明るい circuit: aurora 0.15、bloom 0.35、grain 0.28、vignette 0.18、grade 0.30。`;
 }
 
-function qaPrompt(request: StudioRequest, warnings: string[]): string {
+/**
+ * Copy the judge may demand, taken from the stamped YAML.
+ *
+ * The user's raw paste is the BRIEF; the planner is required to shorten it to
+ * the geometric budget before it becomes contractual. Judging against the paste
+ * is a deadlock and it cost a real job three rasters — the planner correctly
+ * trimmed five blocks to four lines and the judge failed every attempt for
+ * "掲載内容の大半が欠落している", content the budget had deliberately cut.
+ */
+function contractLines(yamlText: string): string[] {
+  const document = (parseYaml(yamlText) ?? {}) as Record<string, unknown>;
+  const content = (document.content ?? {}) as Record<string, unknown>;
+  const lines: string[] = [];
+  for (const [field, value] of Object.entries(content)) {
+    if (typeof value === 'string' && value.trim()) {
+      lines.push(`${field}: ${value.trim().split('\n').join(' / ')}`);
+    } else if (Array.isArray(value)) {
+      value.forEach((item, index) => {
+        if (typeof item === 'string' && item.trim()) lines.push(`${field}[${index}]: ${item.trim()}`);
+      });
+    }
+  }
+  return lines;
+}
+
+function qaPrompt(request: StudioRequest, warnings: string[], contract: string[]): string {
   const spec = requestPlatform(request);
   const ja = PLATFORM_JA[spec.id];
   const keepClearRule = spec.keepClear
@@ -462,14 +656,17 @@ function qaPrompt(request: StudioRequest, warnings: string[]): string {
 
 審査対象の媒体:
 ${ja.name}（${ja.where}）
-納品サイズ ${spec.canvas.width}×${spec.canvas.height}px / 安全表示範囲 ${spec.textSafe.width}×${spec.textSafe.height}px（中央）/ スマートフォン確認範囲 ${spec.crops.mobile.width}×${spec.crops.mobile.height}px
-以下で「スマートフォン表示範囲」とは、この媒体の中央${spec.crops.mobile.width}×${spec.crops.mobile.height}pxの範囲を指します。2枚目の画像がその実際の切り取り結果です。
+納品サイズ ${spec.canvas.width}×${spec.canvas.height}px / 安全表示範囲 ${spec.textSafe.width}×${spec.textSafe.height}px（中央）/ パッド入りコンテンツ枠 x=${spec.contentBox.x}, y=${spec.contentBox.y}, ${spec.contentBox.width}×${spec.contentBox.height}px / スマートフォン確認範囲 ${spec.crops.mobile.width}×${spec.crops.mobile.height}px
+以下で「スマートフォン表示範囲」とは、この媒体の中央${spec.crops.mobile.width}×${spec.crops.mobile.height}pxの範囲を指します。1枚目は全体、2枚目は実際のスマートフォン切り取り、3枚目はガイド重ね合わせです。3枚目の「PADDED CONTENT」枠を、文字と主役被写体の厳格な合格境界として使用してください。
 ${ja.note}
 
 依頼内容:
 ${request.brief}
 
-掲載内容:
+確定した掲載内容（契約コピー。画像に写っていなければならないのは、これだけです）:
+${contract.length > 0 ? contract.join('\n') : '（なし）'}
+
+参考：利用者が最初に書いた文章（下書き）。これは依頼の趣旨を判断するための参考であり、審査の対象ではありません。この媒体の文字枠に収まらないため、上の契約コピーへ正式に短縮済みです。下書きにあって契約コピーに無い文が画像に写っていないことは、欠落ではなく仕様です。理由にして FAIL にしないでください:
 ${request.content}
 
 チャンネル名 / ブランド名:
@@ -479,18 +676,19 @@ ${request.channel}
 ${warnings.length > 0 ? warnings.join('\n') : 'なし'}
 
 次の条件をすべて満たす場合だけ PASS にしてください。
-1. スマートフォン画像内に、依頼された全テキストが1文字も欠けず完全に入っている。
+1. スマートフォン画像内に、上の「確定した掲載内容（契約コピー）」の全テキストが1文字も欠けず完全に入っている。契約コピーに無い文字・行・スローガン・CTAが勝手に追加されていないこと（追加も FAIL）。下書きにしか無い文の不在は FAIL の理由にしてはいけない。
 2. 日本語の字形、句読点、表記が正しく、ぼけ・ピクセル化・文字化け・簡体字置換がない。
 3. 背景、人物または商品、図版、装飾、文字が1枚の統一されたプレミアム広告として成立している。
 4. 安価なテンプレート感、汎用的なネオン背景、過剰な発光、低解像度、雑な合成感がない。
+4b. 要素を足して迫力を出した「AI広告サンプル」的な密度になっていないこと。カード・小物・モックアップ・バッジ・矢印・ステッカー・ボタン・大きな色面が同時に主張し、主役が1つに定まらず、読む順序（ブランド→見出し→被写体→価値→根拠→CTA）が判別できない場合は FAIL とし、要素を減らして主役を1つに絞るよう指示すること。信頼で売るオファー（メンバーシップ・講座・ニュースレターなど）が安売りバナーのように叫んでいる場合も FAIL。
 5. 全体画像とスマートフォン画像の両方で、文字階層、余白、コントラストがプロ品質である。タイポグラフィは見出し・補足・CTAで明確なサイズ・ウェイト差があり、既定フォントのような単調さがない。
 5b. スマートフォン画像で全ての文字が鮮明であること。とくにチップ／ラベル行、アイブロー行、注釈などの小さい文字が、にじみ・つぶれ・線の欠けなく読めること。全体画像で読めてもスマートフォン画像でつぶれていれば FAIL とし、文字を大きくするよう指示すること。
 6. 人物の「頭部全体」がスマートフォン表示範囲に完全に収まっている。目・鼻・口だけでなく、髪の生え際と頭頂部、両耳、額、顎のラインまで含めて枠内にあり、周囲に余白があること。目鼻口は枠内でも後頭部・耳・髪・顎が枠線で切れている場合は FAIL。
 6b. 人物が表示範囲の境界線をまたいでいないこと。人物は「余白を伴って完全に枠内」か「完全に枠外の背景要素」のどちらかでなければならない。枠の左右端に人物を寄せ、境界線が頭部や胴体を横切っている構図は FAIL とし、人物を小さくして枠内へ移動するよう指示すること。
 6c. 人物の頭部が高すぎないこと。頭部の中心（目・鼻のライン）が全体画像の高さの約45〜55%、すなわち画面の上下中央にあること。通常のポートレートのように頭部が上三分の一にあり、胸から上が中央に来ている構図は FAIL とし、「人物全体をさらに下げ、かつ小さくして、頭部が中央帯に入るように再構成する」よう具体的に指示すること。頭部の高さは全体画像の約25%以下に収めること。
 7. 余白（ネガティブスペース）が左右で管理されている。片側が背景だけの空白で、反対側に全テキストが偏って密集している構図は不可。人物や主役が中央または中央寄りに配置されている場合は、コピーを人物の両側に「異なる内容」で分割して余白のバランスを取ること（同じ語句を両側で繰り返すのは不可。人物が明確に左右いずれかの三分割に収まる場合を除く）。
-8. スマートフォン表示範囲の上下左右に、文字・顔・商品が枠ギリギリまたは枠に接触せず、均等な余白が確保されている。CTAボタンやラベルがスマートフォン表示範囲からはみ出して欠けていないか必ず確認すること。
-9. 商品や物体が主役の場合、キャップ・蓋・底面を含めた全体がスマートフォン表示範囲内に余白を持って収まっている（サイズが大きすぎて上端や下端が枠外に切れているのは FAIL）。スマートフォン表示範囲・タブレット表示範囲・デスクトップ帯表示は同じ縦幅の帯を共有しているため、商品はどのクロップでも欠けず完全に収まっていなければならない。
+8. すべての文字・句読点・CTA・ロゴ語句・顔・主役商品は、スマートフォン画像に見えているだけでは不十分で、3枚目の「PADDED CONTENT」枠の内側に完全に入り、上下左右すべてに明確な空きがあること。枠線に触れる、影や発光だけが越える、または枠と重なる場合も FAIL。カード・デバイス画面・ボタン・バッジ・下線・罫線などポスターを構成する要素も同様に枠内で完結していなければならず、枠の外には背景（色面・光・質感）以外があってはならない。見出しが画面端で切れている「見切れ文字」は演出であっても FAIL。
+9. 商品や物体が主役の場合、キャップ・蓋・上端・本体・底面・台座を含む全シルエットが3枚目の「PADDED CONTENT」枠内に余白を持って収まっていること。暗い底面でも枠外なら FAIL。スマートフォン表示範囲・タブレット表示範囲・デスクトップ帯表示は同じ縦幅の帯を共有しているため、商品はどのクロップでも欠けず完全に収まっていなければならない。
 9b. 主役の商品・器・被写体がスマートフォン画像の中に実際に「見えている」こと。全体画像の下寄り（中央帯より下）に置かれていてスマートフォン画像から完全に消えている、または一部しか写っていない場合は必ず FAIL とし、被写体を小さくして画面中央の帯（縦位置の中心が全体の45〜55%）へ移動するよう指示すること。
 10. スマートフォン表示範囲内に写る人物または商品の部分が、最も魅力的で鮮明な角度・構図で切り取られている（不自然な位置での中途半端なクロップは不可）。
 11. すべての文字（見出し・補足・CTA・ラベル）の字形が鮮明でにじみ・溶け・二重露光・歪みがなく、フォントのようにくっきりしている。ぼやけた文字や背景に溶け込んだ文字があれば FAIL。
@@ -542,13 +740,23 @@ async function ensureOutputs(directory: string, name: string): Promise<{ absolut
   const full = path.join(directory, `${name}.jpg`);
   const mobile = path.join(directory, 'qa', `${name}.mobile.jpg`);
   const guides = path.join(directory, 'qa', `${name}.guides.jpg`);
+  const master4k = path.join(directory, `${name}.master-4k.png`);
   await Promise.all([full, mobile, guides].map((file) => access(file, fsConstants.R_OK)));
+  const hasMaster4k = existsSync(master4k);
   return {
-    absolute: { full, mobile, guides },
+    absolute: { full, mobile, guides, ...(hasMaster4k ? { master4k } : {}) },
     relative: {
       full: path.relative(path.dirname(directory), full).split(path.sep).join('/'),
       mobile: path.relative(path.dirname(directory), mobile).split(path.sep).join('/'),
       guides: path.relative(path.dirname(directory), guides).split(path.sep).join('/'),
+      ...(hasMaster4k
+        ? {
+            master4k: path
+              .relative(path.dirname(directory), master4k)
+              .split(path.sep)
+              .join('/'),
+          }
+        : {}),
     },
   };
 }
@@ -608,7 +816,11 @@ async function pipeline(id: string, status: PipelineStatus): Promise<void> {
   await enterStage(id, status, 'コピー生成', '掲載内容を整理し、バナー設定を作成しています。');
   const generated = await studioLlm({ prompt: yamlPrompt(request, analysis) });
   if (note(generated.stderr)) addLog(status, `設定生成からの補足: ${note(generated.stderr)}`);
-  let yaml = enforceAiContract(fencedYaml(generated.text), request);
+  const droppedCopy: string[] = [];
+  let yaml = enforceAiContract(fencedYaml(generated.text), request, droppedCopy);
+  for (const dropped of droppedCopy) {
+    addLog(status, `文字量が枠に収まらないため削除しました: ${dropped}`);
+  }
   await writeFile(yamlPath, yaml, 'utf8');
   addLog(status, '日本語コピーとレイアウト設定を作成しました。');
   await persist(id, status);
@@ -619,18 +831,28 @@ async function pipeline(id: string, status: PipelineStatus): Promise<void> {
     const loaded = await loadConfig(yamlPath);
     bannerName = loaded.banners[0]?.name ?? '';
     if (!bannerName) throw new Error('バナー名が設定されていません。');
+    assertStudioCopyFits(yaml, request);
   } catch (firstError) {
     addLog(status, '設定に修正が必要なため、自動修復を1回実行します。');
     const repaired = await studioLlm({
       prompt: `次のYAMLを、検証エラーだけを直して有効な単一バナー設定にしてください。出力は修正済みYAMLだけにし、説明は書かないでください。\n\n【YAML】\n${yaml}\n\n【検証エラー】\n${firstError instanceof Error ? firstError.message : String(firstError)}`,
     });
     if (note(repaired.stderr)) addLog(status, `設定修復からの補足: ${note(repaired.stderr)}`);
-    yaml = correctedYaml(repaired.text);
+    const repairedDropped: string[] = [];
+    yaml = enforceAiContract(
+      correctedYaml(repaired.text),
+      request,
+      repairedDropped
+    );
+    for (const dropped of repairedDropped) {
+      addLog(status, `文字量が枠に収まらないため削除しました: ${dropped}`);
+    }
     await writeFile(yamlPath, yaml, 'utf8');
     try {
       const loaded = await loadConfig(yamlPath);
       bannerName = loaded.banners[0]?.name ?? '';
       if (!bannerName) throw new Error('バナー名が設定されていません。');
+      assertStudioCopyFits(yaml, request);
     } catch (secondError) {
       throw new Error(`設定を自動修復できませんでした。入力内容を少し簡潔にして再試行してください。詳細: ${secondError instanceof Error ? secondError.message : String(secondError)}`);
     }
@@ -639,20 +861,52 @@ async function pipeline(id: string, status: PipelineStatus): Promise<void> {
   await persist(id, status);
 
   let fixRounds = 0;
+  /* A corrective round costs a whole raster. Spending the last one on a job
+     that is not converging helps nobody. */
+  let previousScore: number | undefined;
   let lastQa: QaResult | undefined;
   let lastFiles: { absolute: PipelineFiles; relative: PipelineFiles } | undefined;
   while (true) {
-    await enterStage(id, status, 'レンダリング', fixRounds === 0 ? 'バナー画像と表示範囲ガイドを描画しています。' : `修正案を反映して再描画しています（${fixRounds}回目）。`);
+    await enterStage(id, status, 'レンダリング', fixRounds === 0 ? 'バナー画像と表示範囲ガイドを描画しています。' : `修正案を反映して再描画しています（${fixRounds}回目）。`, fixRounds);
     /* Full mode renders a whole design job (artwork generation included) inside
        this child, and it may take a safe-area fix round with it — minutes, not
        seconds. The old 5-minute budget belonged to the local template path. */
     const renderEnv = { ...process.env };
-    const render = await runChild(
-      process.execPath,
-      [path.join(repoRoot, 'dist', 'cli.js'), 'build', path.resolve(yamlPath), '--qa', '-o', path.resolve(outDir)],
-      1_800_000,
-      renderEnv
-    );
+    /* Studio owns the total first attempt + two correction rounds. Disable the
+       CLI's nested retry loop here or one Studio request can quietly spend up
+       to nine complete rasters. Direct CLI builds still keep their own bounded
+       retries. */
+    renderEnv.YBDS_SAFE_ZONE_ATTEMPTS = '1';
+    let render: SpawnResult;
+    try {
+      render = await runChild(
+        process.execPath,
+        /* Studio has its own judge and its own fix rounds, so a clipped crop must
+           come back as a reportable finding rather than a dead child process. */
+        [path.join(repoRoot, 'dist', 'cli.js'), 'build', path.resolve(yamlPath), '--qa', '--allow-clipped', '-o', path.resolve(outDir)],
+        1_800_000,
+        renderEnv
+      );
+    } catch (renderError) {
+      const message = renderError instanceof Error ? renderError.message : String(renderError);
+      const badShape = /Image model returned \d+x\d+, which delivers only a \d+x\d+ band/i.test(
+        message
+      );
+      if (!badShape || fixRounds >= MAX_FIX_ROUNDS) throw renderError;
+      fixRounds += 1;
+      yaml = appendGenerationFix(yaml, request, `【${fixRounds}回目の修正指示】`, [
+        '前回は必要解像度を満たさない正方形または縦長画像でした。拒否された画像を加工せず、GPT Image 2で完全に新しい16:9横長画像を生成してください。',
+        '文字と人物・商品は、指定済みの安全表示範囲とパッド入りコンテンツ枠の内側に完全に収めてください。',
+      ]);
+      await writeFile(yamlPath, yaml, 'utf8');
+      await loadConfig(yamlPath);
+      addLog(
+        status,
+        `生成画像の縦横比または解像度が規定外だったため、横長の完全画像を再生成します（${fixRounds}/${MAX_FIX_ROUNDS}回）。`
+      );
+      await persist(id, status);
+      continue;
+    }
     if (render.stderr.trim()) addLog(status, `描画処理からの補足: ${render.stderr.trim().slice(-2048)}`);
     const warnings = render.stdout.split(/\r?\n/)
       .filter((line) => line.includes('warn:') || line.includes('safe-zone:'))
@@ -663,15 +917,34 @@ async function pipeline(id: string, status: PipelineStatus): Promise<void> {
     addLog(status, '全体画像、スマートフォン表示、表示範囲ガイドを出力しました。');
     await persist(id, status);
 
-    await enterStage(id, status, '品質テスト', '全体画像とスマートフォン表示を品質審査しています。');
+    await enterStage(id, status, '品質テスト', '全体画像とスマートフォン表示を品質審査しています。', fixRounds);
     const judged = await studioLlm({
-      images: [lastFiles.absolute.full, lastFiles.absolute.mobile],
-      prompt: qaPrompt(request, warnings),
+      images: [
+        lastFiles.absolute.full,
+        lastFiles.absolute.mobile,
+        lastFiles.absolute.guides,
+      ],
+      prompt: qaPrompt(request, warnings, contractLines(yaml)),
     });
     if (note(judged.stderr)) addLog(status, `品質審査からの補足: ${note(judged.stderr)}`);
     lastQa = firstJsonBlock<QaResult>(judged.text);
     if (!['PASS', 'FAIL'].includes(lastQa.verdict) || !Number.isFinite(lastQa.score) || !Array.isArray(lastQa.fixes)) {
       throw new Error('品質審査の応答形式が正しくありませんでした。');
+    }
+    /* The local gate measures the delivered pixels; the judge looks at them.
+       When the gate says designed ink lies on the phone-crop cut line, that is
+       not an opinion and the judge does not get to overrule it — a vision model
+       reading a wide canvas is exactly what has been calling clipped covers
+       acceptable. Its own findings are kept and the measured one is added. */
+    const clipped = warnings.filter((line) => line.includes('safe-zone: FAILED'));
+    if (clipped.length > 0 && lastQa.verdict === 'PASS') {
+      lastQa.verdict = 'FAIL';
+      lastQa.score = Math.min(lastQa.score, 55);
+      lastQa.fixes = [
+        'スマートフォン表示の切り取り線の上に文字またはCTAが乗っており、実機では欠けます。文字組み全体を安全表示範囲の内側へ寄せ、左右の余白を必ず同じにして、完全な画像を再生成してください。',
+        ...lastQa.fixes,
+      ].slice(0, 4);
+      addLog(status, '実測により、切り取り線の上に文字が乗っていることを検出しました。');
     }
     status.verdict = lastQa.verdict;
     status.score = Math.max(0, Math.min(100, lastQa.score));
@@ -679,9 +952,13 @@ async function pipeline(id: string, status: PipelineStatus): Promise<void> {
     await persist(id, status);
 
     if (lastQa.verdict === 'PASS') break;
-    if (fixRounds >= MAX_FIX_ROUNDS) {
+    const currentScore = status.score ?? 0;
+    const stalled = previousScore !== undefined && currentScore <= previousScore + 2;
+    previousScore = currentScore;
+    if (fixRounds >= MAX_FIX_ROUNDS || stalled) {
       throw new Error(
-        `完成画像は${MAX_FIX_ROUNDS + 1}回の生成後も品質・文字・安全表示範囲の審査に合格しませんでした。` +
+        `完成画像は${fixRounds + 1}回の生成後も品質・文字・安全表示範囲の審査に合格しませんでした。` +
+          (stalled ? '修正を重ねても品質が改善しなかったため、ここで終了しました。' : '') +
           `不合格画像は完成品として配信しません。修正点: ${lastQa.fixes.slice(0, 4).join(' / ')}`
       );
     }
@@ -693,21 +970,12 @@ async function pipeline(id: string, status: PipelineStatus): Promise<void> {
        never touched, which keeps the copy contractual by construction rather
        than by asking a model nicely. */
     try {
-      const document = (parseYaml(yaml) ?? {}) as Record<string, unknown>;
-      const ai = (document.ai ?? {}) as Record<string, unknown>;
-      const previousDirection = typeof ai.prompt === 'string' ? ai.prompt.trim() : '';
-      ai.prompt = [
-        previousDirection,
+      yaml = appendGenerationFix(
+        yaml,
+        request,
         `【${fixRounds}回目の修正指示】`,
-        ...lastQa.fixes.slice(0, 4).map((fix) => `- ${fix}`),
-      ]
-        .filter((line) => line.length > 0)
-        .join('\n');
-      document.ai = ai;
-      /* Re-apply the contract: this round previously hardcoded mode: full,
-         which silently downgraded the retry to the one-pass path and undid the
-         safe-area guarantee the first render had. */
-      yaml = enforceAiContract(stringifyYaml(document), request);
+        lastQa.fixes.slice(0, 4)
+      );
       await writeFile(yamlPath, yaml, 'utf8');
       await loadConfig(yamlPath);
     } catch (fixError) {
@@ -730,6 +998,7 @@ async function pipeline(id: string, status: PipelineStatus): Promise<void> {
   }
 
   status.stage = '完了';
+  applyProgress(status, '完了', 0);
   status.done = true;
   status.verdict = lastQa?.verdict;
   status.score = lastQa ? Math.max(0, Math.min(100, lastQa.score)) : undefined;
@@ -739,11 +1008,14 @@ async function pipeline(id: string, status: PipelineStatus): Promise<void> {
 }
 
 export async function runPipeline(id: string): Promise<void> {
-  const status: PipelineStatus = { stage: '受付', log: [], done: false };
+  const status: PipelineStatus = { stage: '受付', log: [], done: false, progress: 0, progressCap: 3 };
   try {
     await pipeline(id, status);
   } catch (error) {
     status.stage = 'エラー';
+    /* Freeze the bar where it stopped rather than creeping toward a cap the
+       job will never reach. */
+    status.progressCap = status.progress ?? 0;
     status.done = true;
     status.error = error instanceof Error ? error.message : String(error);
     addLog(status, `処理を完了できませんでした: ${status.error}`);

@@ -7,6 +7,7 @@
  */
 
 import { z } from 'zod';
+import { POSTER_ARCHETYPE_KEYS } from '../ai/artdirection.js';
 import { PALETTES } from '../core/tokens.js';
 import { PLATFORM_IDS, normalizePlatform } from '../core/platforms.js';
 
@@ -158,6 +159,22 @@ export const AiSchema = z.object({
    * Keys live in src/ai/layouts.ts; omit it for varied designs.
    */
   layout: z.string().optional(),
+  /**
+   * Phase 2 poster archetype for full mode — the visual grammar the cover is
+   * built in (`src/ai/artdirection.ts`). `auto` picks from the brief and the
+   * shape of the content box, which is what a normal job wants; naming one
+   * forces it, including onto a platform whose box is too short for it.
+   *
+   * `none` disables the archetype and craft opinions entirely (only the
+   * anti-generic floor remains) — for jobs where the operator's brief plus an
+   * attached reference IS a complete locked design language, e.g. a client
+   * canon that must be extended, not reinterpreted.
+   *
+   * This is NOT `layout` above: that one drives the two-generation layered
+   * path and its compositor. They can coexist because a banner only ever runs
+   * one mode.
+   */
+  poster: z.enum(['auto', 'none', ...POSTER_ARCHETYPE_KEYS]).default('auto'),
   /** GPT Image 2 inspection/edit rounds for copy or safe-area defects. */
   repair: z.number().int().min(0).max(3).default(2),
 });
@@ -192,11 +209,22 @@ export const BannerSchema = z.object({
   qa: QaSchema.default({}),
 });
 
+/**
+ * Batch entries stay RAW until after the defaults merge.
+ *
+ * They used to be `BannerSchema.partial()`, which looks right and is not: the
+ * nested objects (`ai`, `fonts`, …) still carry their field defaults, so a
+ * banner written as `ai: {prompt: …}` came out of the pre-merge parse as
+ * `ai: {prompt, backend: 'headless', mode: 'full', poster: 'auto', …}` — every
+ * gap already filled. The merge then saw a fully-populated object and the
+ * batch's `defaults.ai` never contributed a single field. Validation now
+ * happens exactly once, on the merged banner, in `resolveBanners`.
+ */
 export const BatchSchema = z.object({
   outDir: z.string().default('out'),
   /** Values merged into every banner unless the banner overrides them. */
-  defaults: BannerSchema.partial().default({}),
-  banners: z.array(BannerSchema.partial()).min(1),
+  defaults: z.record(z.unknown()).default({}),
+  banners: z.array(z.record(z.unknown())).min(1),
 });
 
 /**
@@ -231,8 +259,22 @@ export function resolveBanners(config: Config): {
   banners: Banner[];
 } {
   if ('banners' in config) {
+    const isPlainObject = (v: unknown): v is Record<string, unknown> =>
+      typeof v === 'object' && v !== null && !Array.isArray(v);
     const banners = config.banners.map((b, idx) => {
-      const merged = { ...config.defaults, ...b };
+      const merged: Record<string, unknown> = { ...config.defaults, ...b };
+      /* Settings-like blocks merge PER FIELD, so a banner that sets only
+         `ai.prompt` keeps the batch's `ai.mode`, `ai.poster` etc. Creative
+         payload (`content`, `assets`, `effects`, `palette`, `template`)
+         still replaces wholesale — merging a default headline into a banner
+         that wrote its own copy would be far worse than the bug this fixes. */
+      for (const key of ['ai', 'fonts', 'export', 'qa'] as const) {
+        const base = config.defaults[key];
+        const own = b[key];
+        if (isPlainObject(base) && isPlainObject(own)) {
+          merged[key] = { ...base, ...own };
+        }
+      }
       // Name collisions would silently overwrite output files.
       if (!merged.name) merged.name = `banner-${idx + 1}`;
       return BannerSchema.parse(merged);

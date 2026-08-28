@@ -3,6 +3,7 @@
  */
 
 import path from 'node:path';
+import { writeFile } from 'node:fs/promises';
 import sharp from 'sharp';
 import type { Banner } from './config/schema.js';
 import { PALETTES, type Palette } from './core/tokens.js';
@@ -15,12 +16,19 @@ import { generateLayeredBanner } from './ai/layeredbanner.js';
 import { composeBackgroundPrompt } from './ai/prompt.js';
 import { CANVAS, CONTENT_BOX } from './core/canvas.js';
 import { resolvePlatform, type PlatformSpec } from './core/platforms.js';
+import { fittedSizes, placementBoxes } from './core/copyfit.js';
 import {
+  checkCropBoundaryInk,
+  measureCropTypeSizes,
   exportBanner,
   writeQaOverlay,
   writeCrops,
   type ExportResult,
 } from './export/output.js';
+import {
+  deliverFullRasterCanvas,
+  normalizeFullRasterTo4k,
+} from './export/normalize.js';
 
 export interface BuildResult {
   name: string;
@@ -28,6 +36,8 @@ export interface BuildResult {
   export: ExportResult;
   qaOverlay?: string;
   crops?: string[];
+  /** Lossless 3840x2160 resolution master for full mode. */
+  master4k?: string;
   safeZone: { ok: boolean; note: string };
   warnings: string[];
 }
@@ -97,7 +107,8 @@ async function finalize(
   outDir: string,
   png: Buffer,
   safeZone: { ok: boolean; note: string },
-  warnings: string[]
+  warnings: string[],
+  master4k?: Buffer
 ): Promise<BuildResult> {
   const ext = banner.export.format;
   const outPath = path.join(outDir, `${banner.name}.${ext}`);
@@ -108,6 +119,12 @@ async function finalize(
     maxBytes: banner.export.maxBytes ?? spec.maxBytes,
     platform: spec,
   });
+
+  let master4kPath: string | undefined;
+  if (master4k) {
+    master4kPath = path.join(outDir, `${banner.name}.master-4k.png`);
+    await writeFile(master4kPath, master4k);
+  }
 
   let qaOverlay: string | undefined;
   let crops: string[] | undefined;
@@ -128,9 +145,30 @@ async function finalize(
     export: exported,
     qaOverlay,
     crops,
+    master4k: master4kPath,
     safeZone,
     warnings,
   };
+}
+
+/**
+ * Normalize the complete model raster through the contractual lossless 4K
+ * stage, then crop/downscale it to the platform canvas. Resolution and encoding
+ * only: no text, template, sharpening or other visible design operation.
+ */
+async function deliverCanvas(
+  generated: Awaited<ReturnType<typeof generateFullBanner>>,
+  spec: PlatformSpec,
+  warnings: string[]
+): Promise<Buffer> {
+  if (generated.sourceWidth !== 3840 || generated.sourceHeight !== 2160) {
+    warnings.push(
+      `ai(full): the image tool returned ${generated.sourceWidth}x${generated.sourceHeight}; ` +
+        'it is being resolution-normalized through a lossless 3840x2160 PNG before delivery. ' +
+        'This is normalized 4K, not native 4K, and it cannot create source detail the model did not return.'
+    );
+  }
+  return deliverFullRasterCanvas(generated.image, spec);
 }
 
 /** `ai.mode: full` — GPT Image 2 supplies one complete finished raster. */
@@ -141,57 +179,144 @@ async function buildFullBanner(
   palette: Palette,
   warnings: string[]
 ): Promise<BuildResult> {
-  const generated = await generateFullBanner({ banner, palette });
-  warnings.push(...generated.warnings);
+  /* Say up front when the locked copy cannot fit the landing box at the floor.
+     The brief carries the same number, but a warning in the build log is what a
+     CLI operator actually reads — and the answer is to join or cut rows before
+     spending a generation, never to let the type shrink. */
+  const fit = fittedSizes(spec, banner.content as unknown as Record<string, unknown>);
+  if (fit.overBudget) {
+    warnings.push(
+      `copy: at the legibility floor this contract stacks about ${fit.overBudgetPct}% taller than the landing text box — expect the model to shrink type or spill the band; set two small rows on one baseline or cut a row.`
+    );
+  }
+  /* Generate, MEASURE, regenerate.
+     The image model is stochastic about placement: the same brief produced a
+     compliant Facebook cover on one run and a clipped one on the next. No
+     amount of prompt wording removes that variance — six Facebook runs and five
+     YouTube runs say so. What does remove it is refusing to accept a clipped
+     raster: measure the delivered canvas against the phone crop, and if
+     designed ink lies on the cut line, spend another generation with the
+     measurement itself fed back as the correction.
+     This adds no design pixel and no local text; it only decides which
+     generated raster is worth keeping. */
+  /* How many rasters we are willing to spend to get one that is not clipped.
+     Deliberately NOT `ai.repair`: that field is the image agent's own in-job
+     correction budget and the schema caps it at 3, so borrowing it silently
+     capped this loop at 4 and made "spend whatever it takes" unavailable.
+     Placement is stochastic — the same Facebook brief produced a clean cover on
+     one run and a clipped one on the next — so the honest knob is "how many
+     tries", and it belongs to the operator, not to the config. */
+  const configuredAttempts = Number(process.env.YBDS_SAFE_ZONE_ATTEMPTS);
+  const attempts =
+    Number.isFinite(configuredAttempts) && configuredAttempts >= 1
+      ? Math.floor(configuredAttempts)
+      : Math.max(2, banner.ai.repair) + 1;
+  let generated!: Awaited<ReturnType<typeof generateFullBanner>>;
+  let image!: Buffer;
+  let safeZone!: Awaited<ReturnType<typeof checkCropBoundaryInk>>;
+  let best: { image: Buffer; safeZone: typeof safeZone; generated: typeof generated; worst: number } | undefined;
+  let correction = '';
+
+  const resolutionFailure = (error: unknown): string | null => {
+    const message = error instanceof Error ? error.message : String(error);
+    return /Image model returned \d+x\d+, which delivers only a \d+x\d+ band/i.test(
+      message
+    )
+      ? message
+      : null;
+  };
+
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    const attemptBanner: Banner = correction
+      ? {
+          ...banner,
+          ai: {
+            ...banner.ai,
+            /* A cached raster cannot answer a correction, and the job key
+               hashes the brief, so the appended note forces a real new job. */
+            cache: false,
+            prompt: `${banner.ai.prompt ?? ''}\n\n${correction}`.trim(),
+          },
+        }
+      : banner;
+    try {
+      generated = await generateFullBanner({ banner: attemptBanner, palette });
+    } catch (error) {
+      const detail = resolutionFailure(error);
+      if (!detail || attempt >= attempts) throw error;
+
+      /* A square/portrait return is stochastic tool output, not a copy error.
+         It is below the explicit recovery floor and therefore may not be
+         stretched into a fake pass. Spend the next complete-raster attempt on
+         a fresh native landscape generation and make the rejected dimensions
+         part of the correction. */
+      correction = [
+        'PREVIOUS OUTPUT WAS REJECTED BEFORE DESIGN QA:',
+        detail,
+        `Generate a completely fresh native 16:9 LANDSCAPE raster. The output must be wider than it is tall and match the shape of the ${spec.canvas.width}x${spec.canvas.height} cover.`,
+        'Do not return a square or portrait image. Do not crop, pad or upscale the rejected raster; invoke GPT Image 2 again for a new complete banner.',
+        'Keep the same exact copy and the same art direction while obeying the text and subject boxes above.',
+      ].join('\n');
+      warnings.push(
+        `ai(full): attempt ${attempt} of ${attempts} returned an unusable raster shape; regenerating a fresh native 16:9 complete banner.`
+      );
+      continue;
+    }
+    image = await deliverCanvas(generated, spec, attempt === 1 ? warnings : []);
+    safeZone = await checkCropBoundaryInk(image, spec);
+    const worst = Math.max(0, ...safeZone.readings.map((r) => r.fraction));
+    if (!best || worst < best.worst) best = { image, safeZone, generated, worst };
+    if (safeZone.ok) {
+      if (attempt > 1) {
+        warnings.push(
+          `ai(full): attempt ${attempt} of ${attempts} produced the first raster with nothing on the phone-crop boundary.`
+        );
+      }
+      break;
+    }
+    if (attempt < attempts) {
+      const boxes = placementBoxes(spec);
+      const failed = safeZone.readings
+        .filter((r) => r.fraction >= 0.035)
+        .map((r) => `${r.edge} ${(r.fraction * 100).toFixed(1)}%`)
+        .join(', ');
+      correction = [
+        `【前回の生成の実測結果 — 必ず直すこと】`,
+        `前回の画像では、スマートフォンの切り取り線の上に文字、CTA、人物、商品、または高コントラストの主役モチーフが乗っていました（${failed}）。実機ではその要素が欠けます。`,
+        `文字組み全体のインクは、画像幅の${boxes.text.left}%から${boxes.text.right}%、画像高さの${boxes.text.top}%から${boxes.text.bottom}%の内側へ移動してください。`,
+        `人物の頭全体、商品の全シルエット、主役モチーフの台座を含む全体は、画像幅の${boxes.subject.left}%から${boxes.subject.right}%、画像高さの${boxes.subject.top}%から${boxes.subject.bottom}%の内側へ縮小して移動してください。外側に置く場合は切り取り線から完全に離し、境界をまたがせないでください。`,
+        `契約済みの文字列は一字も変更・削除せず、指定済みの文字サイズを保ったまま、行間と配置を詰めて文字組み全体を枠の内側に収めてください。`,
+      ].join('\n');
+      warnings.push(
+        `ai(full): attempt ${attempt} of ${attempts} was clipped (${failed}); regenerating with the measurement fed back.`
+      );
+    }
+  }
+
+  if (!safeZone.ok && best && best.worst < Math.max(0, ...safeZone.readings.map((r) => r.fraction))) {
+    /* Every attempt failed; keep the least-bad one rather than the last one. */
+    ({ image, safeZone, generated } = best);
+  }
+  warnings.push(...generated.warnings.filter((w) => !warnings.includes(w)));
   warnings.push(
     `ai(full): every visible pixel was generated together in one complete raster through ${generated.imageModel}; ` +
       `orchestrator ${generated.agentModel}.`
   );
 
   // Resolution normalization/export only — no local text or design element is
-  // introduced.
-  //
-  // Exactly ONE resample. The previous path went native -> 3840x2160 -> 2560,
-  // and the agent had usually already stretched the tool's raster to ~1672x941
-  // before that. Three resamples of a 1536px-wide source is why the centre
-  // crop looked soft: each pass throws away edge acuity that the next cannot
-  // put back. Upscaling straight to the delivery size and sharpening once,
-  // scaled to how far we actually had to stretch, keeps every bit of the
-  // detail the image tool gave us.
-  //
-  // `fit: cover` also performs the delivery crop for the platforms whose
-  // canvas is not 16:9 (Facebook 2.63:1, X 3:1): the centred band of the
-  // generated raster is kept and the bleed above and below it is discarded in
-  // the same single resample. Crop + resize only — no design pixel is added.
-  const upscale = spec.canvas.width / Math.max(1, generated.sourceWidth);
-  let pipeline = sharp(generated.image).rotate().resize(spec.canvas.width, spec.canvas.height, {
-    fit: 'cover',
-    position: 'centre',
-    kernel: sharp.kernel.lanczos3,
-  });
-  if (upscale > 1.05) {
-    // Unsharp radius has to grow with the stretch: at 1.7x the edges the model
-    // drew one pixel wide are now nearly two, and a 0.5px radius misses them.
-    const sigma = Math.min(1.3, 0.45 * upscale);
-    pipeline = pipeline.sharpen({ sigma, m1: 0.4, m2: 1.15 });
-    warnings.push(
-      `ai(full): the image tool returned ${generated.sourceWidth}x${generated.sourceHeight}, ` +
-        `so the canvas is a ${upscale.toFixed(2)}x enlargement — the mobile crop carries about ` +
-        `${Math.round(generated.sourceWidth * (spec.crops.mobile.width / spec.canvas.width))}px of real detail. ` +
-        `${spec.id === 'youtube' ? 'Use mode: layered for 1:1 typography.' : 'Keep type heavy so it survives the enlargement.'}`
-    );
-  }
-  const image = await pipeline.png({ compressionLevel: 9, palette: false }).toBuffer();
-  // A flat finished raster has no semantic layer map, so pixel contrast alone
-  // cannot tell permitted background/subject artwork from forbidden text.
-  // Studio performs the real check by visually judging the exact mobile crop.
-  const safeZone = {
-    ok: true,
-    note:
-      'complete-raster mode: pixel bounds cannot distinguish artwork from text; ' +
-      'the exact mobile crop must pass Studio visual QA',
-  };
-  return finalize(banner, spec, outDir, image, safeZone, warnings);
+  // introduced. The complete source is normalized to the lossless 3840x2160
+  // intermediate required by the product contract. The platform delivery crop
+  // and downscale then happen together from that canonical frame.
+
+  /* Type size is judged on the crop a phone actually shows. The boundary gate
+     says nothing about it — a cover can clear every edge by drawing its
+     small ranks at half the floor — so the delivered lines are measured and
+     reported here. A note, not a gate: see measureCropTypeSizes. */
+  const typeSizes = await measureCropTypeSizes(image, spec);
+  warnings.push(`type: ${typeSizes.note}`);
+
+  const master4k = await normalizeFullRasterTo4k(generated.image);
+  return finalize(banner, spec, outDir, image, safeZone, warnings, master4k);
 }
 
 /**

@@ -27,6 +27,11 @@ import {
 import { BannerSchema } from '../dist/config/schema.js';
 import { loadConfig } from '../dist/config/load.js';
 import { buildBanner } from '../dist/build.js';
+import { copyBudget } from '../dist/core/copyfit.js';
+import {
+  deliverFullRasterCanvas,
+  normalizeFullRasterTo4k,
+} from '../dist/export/normalize.js';
 
 const outRoot = path.resolve('.cache/verify-platforms');
 await rm(outRoot, { recursive: true, force: true });
@@ -62,18 +67,17 @@ const source = await sharp(
 )
   .png()
   .toBuffer();
+const normalizedMaster = await normalizeFullRasterTo4k(source);
+const normalizedMeta = await sharp(normalizedMaster).metadata();
+if (normalizedMeta.width !== 3840 || normalizedMeta.height !== 2160) {
+  fail(`4K master is ${normalizedMeta.width}x${normalizedMeta.height}`);
+}
 
 console.log('\nDelivery, crops, overlay, export');
 for (const spec of Object.values(PLATFORMS)) {
   const plan = planGenerationFrame(spec);
-  const png = await sharp(source)
-    .resize(spec.canvas.width, spec.canvas.height, {
-      fit: 'cover',
-      position: 'centre',
-      kernel: sharp.kernel.lanczos3,
-    })
-    .png()
-    .toBuffer();
+  const budget = copyBudget(spec);
+  const png = await deliverFullRasterCanvas(source, spec);
 
   const dir = path.join(outRoot, spec.id);
   const exported = await exportBanner(png, path.join(dir, `${spec.id}.jpg`), {
@@ -102,6 +106,12 @@ for (const spec of Object.values(PLATFORMS)) {
     fail(`${spec.id}: wrote ${crops.length} crops`);
   }
   if (!spec.crops.mobile) fail(`${spec.id}: no mobile crop — Studio QA reads it by name`);
+  if (budget.minTextPx !== Math.round(spec.textSafe.height / 9)) {
+    fail(`${spec.id}: minimum type is not one ninth of the safe-box height`);
+  }
+  if (budget.supportLinesWithMaxHeadline < 3) {
+    fail(`${spec.id}: copy budget promises fewer than eyebrow + support + CTA`);
+  }
   // Every rectangle must be inside the canvas, or `extract` would have thrown
   // on a real banner instead of here.
   for (const [name, r] of Object.entries(spec.crops)) {
@@ -194,7 +204,7 @@ for (const [platform, mode, backend] of [
 /* ---------------------------------------------------------------- */
 
 console.log('\nStudio');
-const { studioPageHtml } = await import('../dist/studio/page.js');
+const { resultPageHtml, studioPageHtml } = await import('../dist/studio/page.js');
 const { enforceAiContract, PLATFORM_JA } = await import('../dist/studio/pipeline.js');
 const html = studioPageHtml();
 
@@ -208,6 +218,23 @@ for (const spec of Object.values(PLATFORMS)) {
 if (!html.includes('value="youtube" checked')) fail('the picker does not default to youtube');
 console.log(`  picker offers ${Object.keys(PLATFORMS).length} platforms, defaults to youtube`);
 
+const resolutionErrorPage = resultPageHtml(
+  {
+    stage: 'レンダリング',
+    log: [],
+    done: false,
+    error:
+      'Image model returned 1254x1254, which delivers only a 1254x705 band for YouTube channel banner; the minimum is 1600x900.',
+  },
+  'offline-test'
+);
+if (!resolutionErrorPage.includes('文字数が原因ではありません')) {
+  fail('resolution error page still gives generic copy-length advice');
+}
+if (resolutionErrorPage.includes('文字数を少し減らすと成功しやすくなります')) {
+  fail('resolution error page incorrectly asks the user to shorten copy');
+}
+
 // The copy model writes `mode` and `platform`; Studio must overwrite both.
 // Non-YouTube platforms have to land on `full`, or the build fails minutes in.
 const hostile = 'name: t\nplatform: youtube\nai:\n  mode: plate\n  backend: none\n';
@@ -218,11 +245,66 @@ for (const spec of Object.values(PLATFORMS)) {
   await import('node:fs/promises').then((fs) => fs.writeFile(stampedFile, stamped, 'utf8'));
   const { banners } = await loadConfig(stampedFile);
   const banner = banners[0];
-  const wantMode = spec.id === 'youtube' ? 'layered' : 'full';
+  /* One complete raster on every platform now, YouTube included: text is
+     painted inside the image, never generated separately and composited. */
+  const wantMode = 'full';
   console.log(`  ${spec.id.padEnd(9)} stamped platform=${banner.platform} mode=${banner.ai.mode} backend=${banner.ai.backend}`);
   if (banner.platform !== spec.id) fail(`${spec.id}: the contract did not stamp the platform`);
   if (banner.ai.mode !== wantMode) fail(`${spec.id}: stamped mode ${banner.ai.mode}, wanted ${wantMode}`);
   if (banner.ai.backend !== 'headless') fail(`${spec.id}: stamped backend ${banner.ai.backend}`);
+}
+
+/* ---------------------------------------------------------------- */
+/* 6. Phase 2 — archetype selection and the poster-in-content-box    */
+/*    rule, on every platform, without spending a generation         */
+/* ---------------------------------------------------------------- */
+
+const {
+  pickArchetype,
+  POSTER_IN_SAFE_ZONE,
+  HUMAN_DIRECTION,
+  REFERENCE_MATCHING,
+} = await import('../dist/ai/artdirection.js');
+const { previewGenerationPrompt } = await import('../dist/ai/fullbanner.js');
+const { PALETTES } = await import('../dist/core/tokens.js');
+
+console.log('\nPhase 2 — archetype selection and poster-in-box ordering');
+for (const spec of Object.values(PLATFORMS)) {
+  const plain = BannerSchema.parse({
+    platform: spec.id,
+    content: { headline: 'ひらめきを、すぐ形に。' },
+    ai: { prompt: 'Deep indigo night, one bold geometric idea, no clutter.' },
+  });
+  const membership = BannerSchema.parse({
+    platform: spec.id,
+    content: { headline: 'デザインだけじゃ、足りない。', cta: 'メンバーシップを見る' },
+    ai: { prompt: 'noteメンバーシップへ誘導する広告。女性クリエイターが登場する。' },
+  });
+  const plainKey = pickArchetype(spec, plain).key;
+  const membershipKey = pickArchetype(spec, membership).key;
+  console.log(`  ${spec.id.padEnd(9)} plain=${plainKey}  membership=${membershipKey}`);
+  if (plainKey !== 'giant-type') fail(`${spec.id}: plain brief picked ${plainKey}, wanted giant-type`);
+  if (membershipKey !== 'conversion') fail(`${spec.id}: membership brief picked ${membershipKey}, wanted conversion`);
+
+  for (const [label, banner] of [['plain', plain], ['membership', membership]]) {
+    const prompt = previewGenerationPrompt({ banner, palette: PALETTES.midnight });
+    const posterAt = prompt.indexOf(POSTER_IN_SAFE_ZONE[0]);
+    const artAt = prompt.indexOf('PRIMARY ART DIRECTION:');
+    const geometryAt = prompt.indexOf('TEXT-SAFE RULE:');
+    if (posterAt < 0) fail(`${spec.id}/${label}: the poster-in-box rule is missing from the brief`);
+    if (artAt < 0 || geometryAt <= artAt) fail(`${spec.id}/${label}: the brief lost its art-direction / text-safe landmarks`);
+    /* The whole design of Phase 2: art direction proposes, geometry disposes.
+       The poster-in-box line must be the hand-off between them. */
+    if (!(posterAt > artAt && posterAt < geometryAt)) {
+      fail(`${spec.id}/${label}: the poster-in-box rule is not between the art direction and the geometry`);
+    }
+    const human = prompt.includes(HUMAN_DIRECTION[0]);
+    if (label === 'plain' && human) fail(`${spec.id}: human direction emitted for a text-led brief`);
+    if (label === 'membership' && !human) fail(`${spec.id}: human direction missing for a brief that names a person`);
+    if (prompt.includes(REFERENCE_MATCHING[0])) {
+      fail(`${spec.id}/${label}: reference matching emitted with no background asset`);
+    }
+  }
 }
 
 console.log(
