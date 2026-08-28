@@ -17,6 +17,8 @@ import { artDirectionRules } from './artdirection.js';
 import { resolveCodex } from './backend.js';
 import { JAPANESE_CASTING_RULE } from './casting.js';
 import {
+  type Composition,
+  resolveComposition,
   copyBudget,
   copyBudgetRule,
   placementBoxes,
@@ -56,14 +58,21 @@ const SOURCE_HEIGHT = GENERATION_FRAME.height;
 const MAX_USER_REFERENCES = 4;
 /** Bump whenever system placement/type rules change so rejected old rasters are
  * never reused under a newer contract. */
-const FULL_PROMPT_REVISION = 'single-complete-gpt-image-2-v18-headline-lines-by-fit';
+const FULL_PROMPT_REVISION = 'single-complete-gpt-image-2-v21-composition-modes';
 
 export interface FullBannerInput {
   banner: Banner;
   palette: Palette;
+  /**
+   * The composition already resolved for this build (`random` picked once
+   * per build, not per attempt). Omitted by callers that only preview.
+   */
+  composition?: Composition;
 }
 
 export interface FullBannerResult {
+  /** The composition the raster was generated in. */
+  composition: Composition;
   image: Buffer;
   cached: boolean;
   imageModel: 'gpt-image-2';
@@ -107,19 +116,28 @@ function copyContract(content: Banner['content']): string[] {
  * Three zones, and the model is told to treat them as a mask, not as art:
  *   dark red  — outside the delivery frame; cropped away entirely
  *   deep red  — inside delivery, outside the safe box; artwork only
- *   green     — the safe box
- *   pale      — the padded content box every glyph must fit inside
+ *   thin line — the phone's own edge (mobile-safe); an outline, never a target
+ *   pale      — the landing TEXT box every glyph must fit inside
+ *   lavender  — the landing SUBJECT box for the whole head / product
  *   orange    — platform UI painted on top of the cover, keep visually empty
+ *
+ * v7: the safe box used to be a filled green rectangle and the text box a
+ * dashed outline inside it. Three live samples on 2026-08-29 landed their
+ * lockup's left edge at 17.5-19% of width — the green box's edge (19.8%)
+ * minus noise — not at the numeric landing box (25%). The model aligns to
+ * the most salient rectangle in the picture; the numbers lose. So the only
+ * filled, high-contrast shapes are now the two landing boxes.
  */
 async function ensureSafeGuide(
   spec: PlatformSpec,
-  plan: FramePlan
+  plan: FramePlan,
+  composition: Composition = 'side'
 ): Promise<string> {
-  const file = path.join(JOB_ROOT, `_safe-guide-${spec.id}-v6.png`);
+  const file = path.join(JOB_ROOT, `_safe-guide-${spec.id}-${composition}-v8.png`);
   if (existsSync(file)) return file;
   await mkdir(JOB_ROOT, { recursive: true });
   const safe = plan.textSafe;
-  const boxes = placementBoxes(spec);
+  const boxes = placementBoxes(spec, composition);
   const target = boxes.stage;
   const inner = {
     x: Math.round((target.left / 100) * SOURCE_WIDTH),
@@ -133,12 +151,34 @@ async function ensureSafeGuide(
     width: Math.round(((boxes.text.right - boxes.text.left) / 100) * SOURCE_WIDTH),
     height: Math.round(((boxes.text.bottom - boxes.text.top) / 100) * SOURCE_HEIGHT),
   };
-  const heroZone = {
-    x: Math.round((boxes.subject.left / 100) * SOURCE_WIDTH),
-    y: Math.round((boxes.subject.top / 100) * SOURCE_HEIGHT),
-    width: Math.round(((boxes.subject.right - boxes.subject.left) / 100) * SOURCE_WIDTH),
-    height: Math.round(((boxes.subject.bottom - boxes.subject.top) / 100) * SOURCE_HEIGHT),
-  };
+  const heroZone = boxes.subject
+    ? {
+        x: Math.round((boxes.subject.left / 100) * SOURCE_WIDTH),
+        y: Math.round((boxes.subject.top / 100) * SOURCE_HEIGHT),
+        width: Math.round(((boxes.subject.right - boxes.subject.left) / 100) * SOURCE_WIDTH),
+        height: Math.round(((boxes.subject.bottom - boxes.subject.top) / 100) * SOURCE_HEIGHT),
+      }
+    : undefined;
+  const heroShapes = heroZone
+    ? `<rect x="${heroZone.x}" y="${heroZone.y}" width="${heroZone.width}" height="${heroZone.height}" rx="14" fill="none" stroke="#8B32FF" stroke-width="14" stroke-dasharray="26 18"/>` +
+      `<ellipse cx="${heroZone.x + heroZone.width / 2}" cy="${heroZone.y + heroZone.height / 2}" rx="${Math.max(20, heroZone.width * 0.31)}" ry="${Math.max(20, heroZone.height * 0.34)}" fill="#E4D4FF" stroke="#8B32FF" stroke-width="16"/>`
+    : '';
+  const rightZone = boxes.textRight
+    ? {
+        x: Math.round((boxes.textRight.left / 100) * SOURCE_WIDTH),
+        y: Math.round((boxes.textRight.top / 100) * SOURCE_HEIGHT),
+        width: Math.round(((boxes.textRight.right - boxes.textRight.left) / 100) * SOURCE_WIDTH),
+        height: Math.round(((boxes.textRight.bottom - boxes.textRight.top) / 100) * SOURCE_HEIGHT),
+      }
+    : undefined;
+  const rightColumn = rightZone
+    ? [
+        `<rect x="${rightZone.x}" y="${rightZone.y}" width="${rightZone.width}" height="${rightZone.height}" rx="20" fill="#F7FFE8" stroke="#102D18" stroke-width="18"/>`,
+        `<rect x="${rightZone.x + 44}" y="${Math.round(rightZone.y + rightZone.height * 0.2)}" width="${Math.round(rightZone.width * 0.8)}" height="${Math.round(rightZone.height * 0.17)}" rx="18" fill="#102D18"/>`,
+        `<rect x="${rightZone.x + 44}" y="${Math.round(rightZone.y + rightZone.height * 0.48)}" width="${Math.round(rightZone.width * 0.7)}" height="${Math.round(rightZone.height * 0.07)}" rx="15" fill="#2458FF"/>`,
+        `<rect x="${rightZone.x + 44}" y="${Math.round(rightZone.y + rightZone.height * 0.66)}" width="${Math.round(rightZone.width * 0.5)}" height="${Math.round(rightZone.height * 0.1)}" rx="15" fill="#2458FF"/>`,
+      ].join('')
+    : '';
   const keepClear = plan.keepClear
     .map(
       (item) =>
@@ -149,18 +189,17 @@ async function ensureSafeGuide(
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${SOURCE_WIDTH}" height="${SOURCE_HEIGHT}" viewBox="0 0 ${SOURCE_WIDTH} ${SOURCE_HEIGHT}">
     <rect width="${SOURCE_WIDTH}" height="${SOURCE_HEIGHT}" fill="#2B0308"/>
     <rect x="${plan.delivery.x}" y="${plan.delivery.y}" width="${plan.delivery.width}" height="${plan.delivery.height}" fill="#7A101D"/>
-    <rect x="${safe.x}" y="${safe.y}" width="${safe.width}" height="${safe.height}" rx="28" fill="#B8FF3D"/>
-    <rect x="${inner.x}" y="${inner.y}" width="${inner.width}" height="${inner.height}" rx="20" fill="#F7FFE8" stroke="#102D18" stroke-width="18"/>
-    <rect x="${textZone.x}" y="${textZone.y}" width="${textZone.width}" height="${textZone.height}" rx="14" fill="none" stroke="#2458FF" stroke-width="14" stroke-dasharray="26 18"/>
-    <rect x="${textZone.x + 44}" y="${textZone.y + 54}" width="${Math.round(textZone.width * 0.42)}" height="34" rx="17" fill="#2458FF"/>
-    <rect x="${textZone.x + 44}" y="${textZone.y + 122}" width="${Math.round(textZone.width * 0.82)}" height="68" rx="18" fill="#102D18"/>
-    <rect x="${textZone.x + 44}" y="${textZone.y + 220}" width="${Math.round(textZone.width * 0.72)}" height="30" rx="15" fill="#2458FF"/>
-    <rect x="${textZone.x + 44}" y="${textZone.y + 290}" width="${Math.round(textZone.width * 0.34)}" height="48" rx="24" fill="#102D18"/>
-    <rect x="${heroZone.x}" y="${heroZone.y}" width="${heroZone.width}" height="${heroZone.height}" rx="14" fill="none" stroke="#8B32FF" stroke-width="14" stroke-dasharray="26 18"/>
-    <ellipse cx="${heroZone.x + heroZone.width / 2}" cy="${heroZone.y + heroZone.height / 2}" rx="${Math.max(20, heroZone.width * 0.31)}" ry="${Math.max(20, heroZone.height * 0.34)}" fill="#E4D4FF" stroke="#8B32FF" stroke-width="16"/>
+    <rect x="${safe.x}" y="${safe.y}" width="${safe.width}" height="${safe.height}" rx="28" fill="none" stroke="#A33A47" stroke-width="6"/>
+    <rect x="${textZone.x}" y="${textZone.y}" width="${textZone.width}" height="${textZone.height}" rx="20" fill="#F7FFE8" stroke="#102D18" stroke-width="18"/>
+    <rect x="${textZone.x + 44}" y="${Math.round(textZone.y + textZone.height * 0.12)}" width="${Math.round(textZone.width * 0.42)}" height="${Math.round(textZone.height * 0.08)}" rx="17" fill="#2458FF"/>
+    <rect x="${textZone.x + 44}" y="${Math.round(textZone.y + textZone.height * 0.27)}" width="${Math.round(textZone.width * 0.82)}" height="${Math.round(textZone.height * 0.17)}" rx="18" fill="#102D18"/>
+    <rect x="${textZone.x + 44}" y="${Math.round(textZone.y + textZone.height * 0.52)}" width="${Math.round(textZone.width * 0.72)}" height="${Math.round(textZone.height * 0.07)}" rx="15" fill="#2458FF"/>
+    <rect x="${textZone.x + 44}" y="${Math.round(textZone.y + textZone.height * 0.68)}" width="${Math.round(textZone.width * 0.34)}" height="${Math.round(textZone.height * 0.12)}" rx="24" fill="#102D18"/>
+    ${rightColumn}
+    ${heroShapes}
     ${keepClear}
     <text x="${SOURCE_WIDTH / 2}" y="180" text-anchor="middle" fill="#FFF" font-family="Arial" font-size="104" font-weight="700">REFERENCE MASK — DO NOT COPY</text>
-    <text x="${SOURCE_WIDTH / 2}" y="${SOURCE_HEIGHT - 120}" text-anchor="middle" fill="#FFF" font-family="Arial" font-size="68" font-weight="700">GREEN = MOBILE SAFE · PALE = PADDED CONTENT · RED = CROPPABLE ARTWORK ONLY</text>
+    <text x="${SOURCE_WIDTH / 2}" y="${SOURCE_HEIGHT - 120}" text-anchor="middle" fill="#FFF" font-family="Arial" font-size="52" font-weight="700">PALE BOX = EVERY CHARACTER · LAVENDER BOX = WHOLE HEAD OR PRODUCT · EVERYTHING ELSE = BACKGROUND ONLY</text>
   </svg>`;
   await sharp(Buffer.from(svg)).png().toFile(file);
   return file;
@@ -170,7 +209,7 @@ function assetBrief(banner: Banner): string[] {
   const references = banner.assets.slice(0, MAX_USER_REFERENCES);
   return [
     'Image 1 is a layout constraint diagram only. Never reproduce its colours, labels, border, measurements or flat shapes in the artwork.',
-    'Use only its inner pale rectangle as the mandatory boundary for every displayed character AND the complete hero head/product/object silhouette. The rest of the final image must be a natural premium design.',
+    'Its PALE rectangle is the mandatory boundary for every displayed character — the left edge of the lockup sits inside that rectangle, not at the thin outline around it. Its LAVENDER rectangle is the boundary for the complete hero head/product/object silhouette. The thin outline around both is the phone edge: never align anything to it. The rest of the final image must be a natural premium design.',
     ...(references.length === 0
       ? ['No user reference images are attached.']
       : ['User references follow the layout diagram:']),
@@ -327,13 +366,29 @@ function platformFrameRules(spec: PlatformSpec, plan: FramePlan): string[] {
   return lines;
 }
 
+/**
+ * The concrete mode this input generates in. A preview (no build-level
+ * resolution) resolves `random` from the seed or the banner name so `ybds
+ * prompt` is stable; a build passes the mode it resolved once.
+ */
+function resolvedComposition(input: FullBannerInput): Composition {
+  return (
+    input.composition ??
+    resolveComposition(input.banner.ai.composition, input.banner.ai.seed ?? input.banner.name)
+  );
+}
+
 function generationPrompt(
   input: FullBannerInput,
   outputPath: string,
   spec: PlatformSpec,
   plan: FramePlan
 ): string {
-  const { banner, palette } = input;
+  const composition = resolvedComposition(input);
+  /* Everything downstream — placement, budget, Phase 2 — reads the CONCRETE
+     mode, never the setting, so `random` is invisible past this point. */
+  const banner: Banner = { ...input.banner, ai: { ...input.banner.ai, composition } };
+  const { palette } = input;
   const copy = copyContract(banner.content);
   const safe = plan.textSafe;
   const content = plan.contentBox;
@@ -344,11 +399,12 @@ function generationPrompt(
   const bandTopPct = plan.bandTopPct;
   const bandBottomPct = plan.bandBottomPct;
   const bandHeightPct = bandBottomPct - bandTopPct;
-  const landingBoxes = placementBoxes(spec);
+  const landingBoxes = placementBoxes(spec, composition);
+  /* `centre` has no subject box; the stage height then bounds any hero that
+     the brief still describes (it is told to keep it outside the band). */
+  const subjectBox = landingBoxes.subject ?? landingBoxes.stage;
   const subjectMaxHeightPct =
-    Math.round(
-      (landingBoxes.subject.bottom - landingBoxes.subject.top) * 10
-    ) / 10;
+    Math.round((subjectBox.bottom - subjectBox.top) * 10) / 10;
   const minTextPx = plan.minTextPx;
   /* Whether the contract carries rows beyond eyebrow/headline/support/CTA.
      Studio trims these before the copy becomes contractual; a hand-written CLI
@@ -424,7 +480,8 @@ function generationPrompt(
     `The runtime owns the only permitted normalization path: your untouched native raster is converted to one lossless ${SOURCE_WIDTH}x${SOURCE_HEIGHT} Lanczos3 PNG intermediate, then cropped/downscaled to the platform delivery canvas. A raster you have already stretched arrives softer and cannot be recovered.`,
     qualityDirection('high'),
     '',
-    ...placementRule(spec),
+    `COMPOSITION MODE: ${composition.toUpperCase()}${input.banner.ai.composition === 'random' ? ' (chosen for this take)' : ''}.`,
+    ...placementRule(spec, composition),
     'PRIMARY ART DIRECTION:',
     banner.ai.prompt?.trim() || 'Create an original, premium Japanese campaign visual with a single confident idea, disciplined composition, sophisticated lighting and generous negative space.',
     'Do not invent a person merely because the placement rules explain how to handle one. Unless the primary art direction explicitly requests people or a role=person reference is attached, use a text-led composition with product/environment/graphic imagery and NO PERSON.',
@@ -441,7 +498,7 @@ function generationPrompt(
        palette (so a specific request still leads) and before every safe-zone,
        placement and copy-budget rule below (so Phase 1 geometry is always the
        later, overriding instruction). Do not move it further down. */
-    ...artDirectionRules(spec, banner),
+    ...artDirectionRules(spec, banner, undefined, composition),
     '',
     ...platformFrameRules(spec, plan),
     `ABSOLUTE ${spec.label.toUpperCase()} TEXT-SAFE RULE:`,
@@ -475,7 +532,11 @@ function generationPrompt(
        makes the safe boundary ambiguous — but when the operator's brief
        explicitly demands a centred person (client-locked layouts do), the
        centred/split form is the correct one, not a violation. */
-    ...(/cent(?:re|er)|中央|センター|真ん中/i.test(banner.ai.prompt ?? '')
+    ...(composition === 'centre'
+      ? [
+          'NO SUBJECT IN THE BAND: this composition carries no person, face or hero object inside the reserved band — the band holds the copy alone. Any person or product is scenery entirely outside the band; do not invent one to fill the space.',
+        ]
+      : composition === 'split' || /cent(?:re|er)|中央|センター|真ん中/i.test(banner.ai.prompt ?? '')
       ? [
           'CENTRED-SUBJECT COMPOSITION (explicitly requested by the art direction): place the person at the true horizontal centre and SPLIT the copy lockup around them — part on one side, part on the other, matched in size and sharing one baseline so they read as a single interrupted line, never as two unrelated blocks. Both halves stay inside the padded content box, and neither may touch the person. Do not also dump a full copy stack on one side; the split IS the layout.',
         ]
@@ -508,7 +569,7 @@ function generationPrompt(
     `Minimum size: no text anywhere may be smaller than about ${minTextPx}px in the ${SOURCE_WIDTH}x${SOURCE_HEIGHT} source (roughly one ninth of the safe box height). This floor governs the SMALLEST element on the banner — chip/label rows, the eyebrow line, any fine print — not just the headline.`,
     'WHY THAT FLOOR IS LARGER THAN IT LOOKS: your native raster may be considerably smaller than the nominal source dimensions above, and the delivery step resamples from whatever you actually produce. Small Japanese type therefore arrives with far fewer real pixels per glyph than you drew it with, and dense multi-stroke kanji are the first thing to turn to mush. Set every secondary line noticeably larger than feels necessary and give it enough stroke weight to survive a downscale.',
     'Small labels must also carry enough weight — hairline-thin small type dissolves on mobile. The Studio has already budgeted the contractual copy to fit; never shrink, cut or rewrite it during image generation.',
-    ...copyBudgetRule(spec, banner.content as unknown as Record<string, unknown>, contractHasExtraRows),
+    ...copyBudgetRule(spec, banner.content as unknown as Record<string, unknown>, contractHasExtraRows, composition),
     'Judge legibility on the CENTRE MOBILE CROP, not on the wide canvas — the phone crop is the delivered product, and type that looks comfortable across the full canvas is routinely too small there.',
     'Do not rely on drop shadows or outer glow to rescue weak contrast; fix the underlying tonal relationship instead. A faint shadow may refine an already-legible edge, never create legibility from nothing.',
     '',
@@ -607,6 +668,12 @@ export async function runCodex(
     ...codex.prefix,
     'exec', '--skip-git-repo-check', '--sandbox', 'workspace-write', '--cd', process.cwd(),
     '--ephemeral', '--json',
+    /* Do not let Codex inject the repository's AGENTS.md (~30 KB of coding-agent
+       contract: Studio QA, multi-platform, commands) into the image agent's
+       context. The brief on stdin is the complete instruction set; the project
+       doc only dilutes it and invites the agent to read the repo instead of
+       painting. Measured 2026-08-29: brief 43 KB + AGENTS.md 29.6 KB per job. */
+    '-c', 'project_doc_max_bytes=0',
     ...imagePaths.flatMap((imagePath) => ['--image', imagePath]),
     /* `-` means "read the prompt from stdin". See the stdin write below for
        why the brief is not passed as an argv element. */
@@ -706,9 +773,10 @@ export async function runCodex(
   });
 }
 
-async function jobKey(input: FullBannerInput): Promise<string> {
+async function jobKey(input: FullBannerInput, composition: Composition): Promise<string> {
   const hash = createHash('sha256')
     .update(FULL_PROMPT_REVISION)
+    .update('\0').update(composition)
     // Platform decides the frame, the safe box and the whole prompt, so two
     // platforms must never share a cached raster.
     .update('\0').update(input.banner.platform)
@@ -737,8 +805,9 @@ export async function generateFullBanner(
 
   await mkdir(JOB_ROOT, { recursive: true });
   const cache = input.banner.ai.cache;
+  const composition = resolvedComposition(input);
   const dir = cache
-    ? path.join(JOB_ROOT, await jobKey(input))
+    ? path.join(JOB_ROOT, await jobKey(input, composition))
     : path.join(JOB_ROOT, `job-${randomUUID()}`);
   const outputPath = path.join(dir, OUTPUT_FILE);
   const agent = resolveAgentModel();
@@ -753,7 +822,7 @@ export async function generateFullBanner(
     if (!cached) {
       await rm(dir, { recursive: true, force: true }).catch(() => undefined);
       await mkdir(dir, { recursive: true });
-      const guide = await ensureSafeGuide(spec, plan);
+      const guide = await ensureSafeGuide(spec, plan, composition);
       const references = input.banner.assets.map((asset) => asset.path);
       const ok = await runCodex(
         generationPrompt(input, outputPath, spec, plan),
@@ -815,6 +884,7 @@ export async function generateFullBanner(
     }
     if (cached) warnings.push('ai(full): reused the cached complete raster.');
     return {
+      composition,
       image,
       cached,
       imageModel,

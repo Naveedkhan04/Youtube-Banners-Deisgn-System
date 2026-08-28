@@ -52,6 +52,13 @@ config or a doc.
   use the repository commands. They must not simulate a successful generation.
   The runtime image dependency is a locally installed and authenticated Codex
   CLI.
+- This file is for coding agents, not for the image agent. Codex would load it
+  as project instructions into every `codex exec` it runs from the repo root
+  (~30 KB on top of the ~43 KB brief), so image jobs pass
+  `-c project_doc_max_bytes=0` in `src/ai/fullbanner.ts` and
+  `src/ai/backend.ts`. The brief on stdin is the complete instruction set for
+  a generation; never rely on AGENTS.md reaching the image agent, and never
+  remove that flag to "give it more context".
 
 ## Resolution and quality contract
 
@@ -208,6 +215,27 @@ Also the reference model for the other three: same rules, platform numbers.
   not the margins. Row count is the real lever: a fifth or sixth stacked row
   never passed; converting rows to side columns and inline joins (a label row
   beside the CTA on one baseline) did, first attempt.
+- The guide image is a target, not a legend. The model aligns the lockup to
+  the most salient rectangle in Image 1 and ignores the numbers when they
+  disagree (three samples landed the left edge at the old filled green safe
+  box's edge, 17.5-19% of width, not at the 25% landing box). `ensureSafeGuide()`
+  therefore fills ONLY the landing text box and the subject box; the
+  mobile-safe edge is a thin outline, and the placeholder bars scale with the
+  box so none is ever drawn outside it. Never add a filled shape to the guide
+  that is not a landing target.
+- Composition is drawn, not requested. `ai.composition` decides how copy
+  and subject share the band: `side` (default) is one text column left of
+  the subject box; `side-right` is its mirror; `centre` is one full-width
+  column with NO subject box — any hero is scenery outside the band, and it
+  is the only honest way to double the type on YouTube; `split` centres the
+  subject box and puts a text column on each side, for canons that lock
+  "person centred"; `random` is resolved ONCE per build from `ai.seed`
+  (fresh entropy when unset) and logged with its seed so a take is
+  reproducible by pinning the seed. Both are drawn into the guide image, stated as boxes in the
+  placement block, and sized per column by the copy budget — because a
+  prose request to centre the person lost to the picture in every take that
+  tried it (XANARIO rounds 1-10). Phase 2 reads the same field for its
+  furniture; neither may contradict the drawn boxes.
 - Type size is measured, not eyeballed. `measureCropTypeSizes()` in
   `src/export/output.ts` scans the delivered mobile crop for text-like row
   bands and reports every full-mode build's line heights against the floor
@@ -285,6 +313,21 @@ Phase 2 decides what the cover looks like, and it lives in one file —
 - Copy *shaping* (where a Japanese line breaks, which clause takes the stress)
   belongs to Phase 2; copy *volume* belongs to `copyfit`. Neither may restate
   the other.
+- `ai.composition` (`side` default, `side-right`, `centre`, `split`, `random`)
+  is Phase 1's — it decides what the guide draws and what the budget sizes
+  against; `random` is resolved once per build (seeded, logged, stamped into
+  the brief). Phase 2 only changes its words to match the RESOLVED layout,
+  which the prompt builder passes as `artDirectionRules(spec, banner,
+  archetype?, composition?)`: `split` re-reads every archetype's "one side /
+  the other side" furniture as two columns around a centred subject;
+  `side-right` states the mirrored orientation; `centre` makes the copy one
+  full-width column with any hero outside the band as scenery and drops
+  subject-dependent furniture — the honest way to a headline roughly twice
+  as large on YouTube. Phase 2 still names no box, no column width and no
+  size.
+- `ai.poster: random` draws one archetype the platform can hold, fresh on
+  every build; the draw shows in the brief's `POSTER ARCHETYPE —` line. Pair
+  it with `cache: false`. Studio keeps stamping `auto`.
 - Studio carries the same craft through both ends of its pipeline: the copy
   planner is told to put the ad's purpose, one target emotion, one hero and
   the tone to avoid into `ai.prompt`, to avoid stock poses when a person is

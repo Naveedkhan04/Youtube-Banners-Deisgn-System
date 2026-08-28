@@ -359,6 +359,15 @@ export function pickArchetype(
     getArchetype(key).suits.includes(family);
 
   const explicit = banner.ai.poster;
+  if (explicit === 'random') {
+    /* Poster-like variety on demand: a fresh draw among the archetypes this
+       band family can actually hold, weighted nowhere — every eligible shape
+       is equally likely. The draw is NOT derived from the inputs on purpose:
+       the point is that the same brief comes out differently next time. The
+       result is visible in the brief's `POSTER ARCHETYPE — …` line. */
+    const eligible = POSTER_ARCHETYPES.filter((a) => a.suits.includes(family));
+    return eligible[Math.floor(Math.random() * eligible.length)] ?? getArchetype('giant-type');
+  }
   if (explicit && explicit !== 'auto') {
     /* An operator asking for a shape this band cannot hold gets it anyway —
        they may know something the heuristic does not — but the prompt says so
@@ -572,6 +581,25 @@ export const POSTER_IN_SAFE_ZONE: string[] = [
   'VERTICAL BUDGET: the whole stack — the top of the eyebrow to the bottom of the CTA including any frame around it — fits the TEXT BOX stated in the placement rules: fill that box, never overrun it. The padded rectangle around it is the margin; the person\'s hair top clears the rectangle\'s top edge. When the stack runs long, tighten the leading and set the CTA as a plain short line first; never reduce type below the sizes the placement rules give. The stack never grows past the rectangle in either direction.',
 ];
 
+/**
+ * Split composition.
+ *
+ * Phase 1 gained `ai.composition: side | split` (2026-08-29): `split` DRAWS a
+ * centred subject box with a text column on each side, because the model
+ * follows the guide image, not prose. Every archetype above was written for
+ * `side` — "hold the subject to one side", "the copy side holds the headline
+ * stack, the other side holds the person" — and would argue with a drawn
+ * split. This block is emitted right after the archetype lines whenever the
+ * operator chose `split`, and it re-reads those phrases as column-based. It
+ * names no number: the two text boxes come from the placement rules.
+ */
+export const SPLIT_COMPOSITION_RULE: string[] = [
+  'SPLIT COMPOSITION (the operator\'s choice — it overrides every "one side / the other side / beside the subject" phrase above): the subject stands at the horizontal centre of the usable area inside its own subject box, and the copy is divided into a LEFT column and a RIGHT column, each inside its own text box as stated in the placement rules.',
+  'Read the archetype\'s side-based furniture as column-based: the headline stack takes one column and the supporting rank (support line, chips, call to action) takes the other, matched in size and sharing one baseline so the two read as ONE interrupted line around the subject — never the same words in both columns, never the block mirrored.',
+  'Nothing crosses the subject: no glyph, underline, rule, badge, card or device passes in front of or behind the person or product. The offer object of a conversion cover is either the centred subject itself or absent.',
+  'Balance is measured, not felt: the two columns carry comparable ink weight. A full stack on one side and a single word on the other is the failure this composition exists to prevent.',
+];
+
 /** Does the brief or its assets actually call for a person? */
 export function mentionsPerson(banner: Banner): boolean {
   if (banner.assets.some((asset) => asset.role === 'person')) return true;
@@ -613,10 +641,47 @@ function furnitureFor(
  * leads) and BEFORE every geometry, safe-zone and copy-budget rule (so those
  * remain the final word). Callers must preserve that order.
  */
+/**
+ * The composition Phase 1 actually drew. `side` is the historical default;
+ * `side-right` mirrors it; `centre` is one full-width text column with the
+ * hero outside the band; `split` centres the subject with a column each
+ * side. `random` never reaches here — the caller resolves it once per build
+ * and passes the result, so Phase 2 words the layout the guide really shows.
+ */
+export type PosterComposition = 'side' | 'side-right' | 'centre' | 'split';
+
+function resolvedComposition(
+  banner: Banner,
+  explicit?: string
+): PosterComposition {
+  const raw = explicit ?? (banner.ai as { composition?: string }).composition;
+  if (raw === 'side-right' || raw === 'centre' || raw === 'split') return raw;
+  return 'side';
+}
+
+/** Emitted when the drawn layout is not the default text-left/subject-right. */
+function compositionRules(composition: PosterComposition): string[] {
+  if (composition === 'split') return SPLIT_COMPOSITION_RULE;
+  if (composition === 'side-right') {
+    return [
+      'SIDE-RIGHT COMPOSITION (the operator\'s choice): the subject stands on the LEFT in its own subject box and the copy column is on the RIGHT, as the placement rules and Image 1 draw it. Read every "one side / the other side" phrase above with that orientation — the reading still starts at the copy, so the subject must look or lean toward the words, never out of frame.',
+    ];
+  }
+  if (composition === 'centre') {
+    return [
+      'CENTRE COMPOSITION (the operator\'s choice — it overrides every "beside the subject" phrase above): the copy is ONE full-width column across the usable area, set at the sizes the placement rules give — this is the shape that lets the headline be large. There is NO hero inside the band: any person, device or product the archetype wanted beside the text lives outside the rectangle as croppable scenery, softer and lower in contrast than the words, or is dropped.',
+      'Align the whole stack on one edge — centred, or flush left — and keep it to the ranks the copy budget names; a wide column is not an invitation to add rows. Furniture that needs a subject to lean on (a tilted card, a device screen, a wedge behind a person) is omitted; the accent word, its underline and one small rule or badge remain.',
+    ];
+  }
+  return [];
+}
+
 export function artDirectionRules(
   spec: PlatformSpec,
   banner: Banner,
-  archetype?: PosterArchetype
+  archetype?: PosterArchetype,
+  /** The composition Phase 1 resolved for this build (so `random` is already a concrete value). */
+  composition?: string
 ): string[] {
   /* `poster: none` — the operator supplied a complete, locked design language
      of their own (typically a client canon attached as a reference image).
@@ -625,9 +690,12 @@ export function artDirectionRules(
      read as an instruction to mute a canon that legitimately runs two accent
      families. Only the anti-generic floor survives, because a client canon
      never licenses melted glyphs, plastic skin or sparkle soup. */
+  const layout = resolvedComposition(banner, composition);
   if (banner.ai.poster === 'none') {
     return [
       'ART DIRECTION SOURCE: the operator brief above and its attached reference images are a COMPLETE, LOCKED design language. Follow them for composition, palette, typography treatment and decorative furniture. Do not substitute a different layout system, do not reduce or reinterpret the palette, and do not add furniture the brief does not describe.',
+      /* A locked canon still has to be laid out the way the guide draws it. */
+      ...(layout === 'side' ? [] : ['', ...compositionRules(layout)]),
       '',
       ...ANTI_GENERIC_RULE,
       '',
@@ -636,31 +704,47 @@ export function artDirectionRules(
     ];
   }
   const chosen = archetype ?? pickArchetype(spec, banner);
-  return archetypeRules(spec, banner, chosen);
+  return archetypeRules(spec, banner, chosen, layout);
 }
 
 function archetypeRules(
   spec: PlatformSpec,
   banner: Banner,
-  archetype: PosterArchetype
+  archetype: PosterArchetype,
+  layout: PosterComposition
 ): string[] {
   const family = bandFamily(spec);
   const supported = archetype.suits.includes(family);
   const aspect = (spec.contentBox.width / spec.contentBox.height).toFixed(1);
+
+  /* Phase 1 draws the layout; Phase 2 only adapts its words to it. */
+  const shapeDiscipline = (() => {
+    if (family === 'band') {
+      if (layout === 'split')
+        return `SHAPE DISCIPLINE — the usable area is a long strip of about ${aspect}:1 with the subject at its centre. Each text column is a short horizontal reading line beside the subject: elements sit BESIDE each other within the column, never stacked past two ranks. Rotated or vertical Japanese text does not fit and must not be used.`;
+      if (layout === 'centre')
+        return `SHAPE DISCIPLINE — the usable area is a long strip of about ${aspect}:1 and the copy owns its full width. One wide horizontal reading line: the headline across the column, one small rank beneath it, nothing beside them. Rotated or vertical Japanese text does not fit and must not be used.`;
+      return `SHAPE DISCIPLINE — the usable area is a long strip of about ${aspect}:1. Design it as a horizontal reading line: elements sit BESIDE each other, not stacked. Rotated or vertical Japanese text does not fit and must not be used. At most two ranks of type — the headline and one small rank beneath it.`;
+    }
+    if (layout === 'split')
+      return `SHAPE DISCIPLINE — the usable area is about ${aspect}:1, wide but with real height, with the subject at its centre. Each text column may hold two or three short horizontal bands on its own shared edge; the columns mirror in rhythm, never in words.`;
+    if (layout === 'centre')
+      return `SHAPE DISCIPLINE — the usable area is about ${aspect}:1, wide but with real height, and the copy owns its full width. Two or three horizontal bands of type on one shared edge — headline, support, one row of small furniture — and no subject beside them.`;
+    return `SHAPE DISCIPLINE — the usable area is about ${aspect}:1, wide but with real height. Two or three horizontal bands of material are affordable: a headline band, a supporting band, and one row of small furniture. Keep them on a shared left or centre edge.`;
+  })();
 
   return [
     `POSTER ARCHETYPE — ${archetype.label} (${archetype.labelJa}):`,
     ...archetype.composition,
     ...archetype.typography,
     ...furnitureFor(archetype, family),
+    ...compositionRules(layout),
     ...(supported
       ? []
       : [
           `NOTE: this archetype was requested explicitly but is designed for a taller box. The usable area here is about ${aspect}:1, so build its idea horizontally — spread what would stack vertically into a single left-to-right reading order, and drop any element that needs height it does not have rather than shrinking the type to make room.`,
         ]),
-    family === 'band'
-      ? `SHAPE DISCIPLINE — the usable area is a long strip of about ${aspect}:1. Design it as a horizontal reading line: elements sit BESIDE each other, not stacked. Rotated or vertical Japanese text does not fit and must not be used. At most two ranks of type — the headline and one small rank beneath it.`
-      : `SHAPE DISCIPLINE — the usable area is about ${aspect}:1, wide but with real height. Two or three horizontal bands of material are affordable: a headline band, a supporting band, and one row of small furniture. Keep them on a shared left or centre edge.`,
+    shapeDiscipline,
     '',
     ...ACCENT_DISCIPLINE,
     '',

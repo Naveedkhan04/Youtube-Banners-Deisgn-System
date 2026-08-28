@@ -125,6 +125,10 @@ async function generateHeadless(req: BackgroundRequest): Promise<Buffer | null> 
     '--cd',
     process.cwd(),
     '--ephemeral',
+    /* Same reason as fullbanner.ts: the plate brief is self-contained, and the
+       repository's AGENTS.md is a coding-agent contract, not a painting one. */
+    '-c',
+    'project_doc_max_bytes=0',
     '-m',
     agentModel,
     '-c',

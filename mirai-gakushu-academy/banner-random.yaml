@@ -1,0 +1,55 @@
+# 未来学習アカデミー — YouTube banner, RANDOM layout + archetype (v21).
+#
+#   npm.cmd run ybds -- build mirai-gakushu-academy/banner-random.yaml --qa -o mirai-gakushu-academy/output-random
+#
+# Every build draws a fresh composition (side / side-right / centre / split —
+# drawn into the guide by Phase 1) and a fresh poster archetype (Phase 2).
+# The draw is logged (`composition: random → X (seed …)`) and stamped into
+# the brief; pin `ai.seed` to reproduce a take. Same three lines of copy as
+# the take that passed, so only layout and style vary. The art direction
+# below deliberately names no side — the drawn layout decides that.
+
+name: mirai-gakushu-academy-random
+platform: youtube
+palette: circuit
+
+content:
+  eyebrow: 未来学習アカデミー
+  headline: 学びを、未来の力に。
+  subheadline: いつでも、どこでも、自分のペースで。
+
+assets: []
+
+ai:
+  backend: headless
+  mode: full
+  quality: high
+  cache: false
+  repair: 3
+  poster: random
+  composition: random
+  prompt: >
+    オンライン学習・スキル習得をテーマにしたEラーニングアカデミーの公式YouTube
+    チャンネルバナー。目的は認知、狙う感情は「ここで学びたい」という前向きな信頼と成長、
+    唯一の主役は見出し。白を基調にした明るく現代的な学習空間（白い壁、明るい木のデスク、
+    やわらかな窓光、整った本棚）に、明るいネイビーの落ち着いた面を1か所、ブルーバイオレット
+    を唯一のアクセントとしてごく控えめに効かせる。主役の物体はノートパソコン1台で、
+    画面には学習コースの抽象化されたUI（色面・バー・カード形状・進捗リング）だけを描き、
+    読める文字・数字・英字・ロゴは一切描かない。被写体ボックスが無いレイアウトでは
+    ノートパソコンと講師を枠の外の遠景に小さく、浅い被写界深度でぼかして置く。日本人の講師は
+    主役にしない。植物や家具などの暗い被写体は枠の境界線に置かない。文字の背後は明るく
+    滑らかな壁面で、境界や矩形の見えない自然な光のグラデーションだけで読みやすさを確保する。
+    見出しでは「未来の力」だけを唯一の強調語とし、ブルーバイオレットの細い下線をその語の
+    下にだけ引く。contentの3行を正確な日本語で一度ずつ描き、それ以外の文字・サイン・ロゴ・
+    数字・英字・記号・矢印・バッジ・カード・付箋・グラフを一切追加しない。避けたい雰囲気：
+    未来的で派手なテクノロジー表現、ネオン、ホログラム、回路模様、浮遊するアイコンの
+    コラージュ、素材写真らしい構図、AI広告サンプルのような高密度、レンズフレア、キラキラ、
+    放射状の光、ベベル、過剰な発光、見切れ文字、作り物めいた笑顔。
+
+export:
+  format: jpg
+  quality: 98
+
+qa:
+  overlay: true
+  crops: true

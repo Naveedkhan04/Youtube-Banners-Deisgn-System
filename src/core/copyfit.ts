@@ -120,9 +120,12 @@ export interface CopyBudget {
  * block handed the model a box a third smaller; the brief contradicted itself
  * and the model broke the band or the floor to satisfy it.
  */
-export function textBoxCanvasPx(spec: PlatformSpec): { width: number; height: number } {
+export function textBoxCanvasPx(
+  spec: PlatformSpec,
+  composition: Composition = 'side'
+): { width: number; height: number } {
   const plan = planGenerationFrame(spec);
-  const box = placementBoxes(spec).text;
+  const box = placementBoxes(spec, composition).text;
   return {
     width: (((box.right - box.left) / 100) * plan.frame.width) / plan.scale,
     height: (((box.bottom - box.top) / 100) * plan.frame.height) / plan.scale,
@@ -139,18 +142,24 @@ export function textBoxCanvasPx(spec: PlatformSpec): { width: number; height: nu
  * above and below the subject and the column would budget Facebook to
  * three-character headlines, so the padded content box stays the width.
  */
-export function budgetBoxCanvasPx(spec: PlatformSpec): { width: number; height: number } {
-  const text = textBoxCanvasPx(spec);
+export function budgetBoxCanvasPx(
+  spec: PlatformSpec,
+  composition: Composition = 'side'
+): { width: number; height: number } {
+  const text = textBoxCanvasPx(spec, composition);
   const band = spec.contentBox.width / spec.contentBox.height >= 3;
-  return { width: band ? text.width : spec.contentBox.width, height: text.height };
+  /* A split column is narrow on every platform, so it is the width truth
+     regardless of family. */
+  const width = composition === 'split' || composition === 'centre' || band ? text.width : spec.contentBox.width;
+  return { width, height: text.height };
 }
 
-function charsPerLine(spec: PlatformSpec, em: number): number {
-  return Math.max(1, Math.floor((budgetBoxCanvasPx(spec).width * USABLE_WIDTH) / em));
+function charsPerLine(spec: PlatformSpec, em: number, composition: Composition = 'side'): number {
+  return Math.max(1, Math.floor((budgetBoxCanvasPx(spec, composition).width * USABLE_WIDTH) / em));
 }
 
 /** The copy budget for one platform. Pure arithmetic on its own rectangles. */
-export function copyBudget(spec: PlatformSpec): CopyBudget {
+export function copyBudget(spec: PlatformSpec, composition: Composition = 'side'): CopyBudget {
   const minTextPx = Math.round(spec.textSafe.height / MIN_TEXT_DIVISOR);
   /* Rows are counted at the guaranteed headline size, not the giant one: a
      2.2x headline plus three floor-sized rows is ~301px, and no band on any
@@ -161,7 +170,7 @@ export function copyBudget(spec: PlatformSpec): CopyBudget {
   const headlinePx = Math.round(minTextPx * HEADLINE_BUDGET_SCALE);
   const giantHeadlinePx = Math.round(minTextPx * HEADLINE_SCALE);
   const slot = minTextPx * SMALL_LEADING;
-  const lineSlots = budgetBoxCanvasPx(spec).height / slot;
+  const lineSlots = budgetBoxCanvasPx(spec, composition).height / slot;
   /* What one headline line costs, measured in small-line slots. */
   const headlineCost = (headlinePx * HEADLINE_LEADING) / slot;
   /* Two headline lines are allowed only when the normal eyebrow + support +
@@ -179,7 +188,7 @@ export function copyBudget(spec: PlatformSpec): CopyBudget {
     0,
     Math.floor(lineSlots - headlineCost * maxHeadlineLines)
   );
-  const maxSupportChars = charsPerLine(spec, minTextPx * SMALL_ADVANCE);
+  const maxSupportChars = charsPerLine(spec, minTextPx * SMALL_ADVANCE, composition);
   /* eyebrow + support line + CTA are the three small lines a cover always
      wants. Anything past them is an extra row, and it has to be paid for. */
   const extraRows = Math.max(0, supportLinesWithMaxHeadline - 3);
@@ -196,15 +205,15 @@ export function copyBudget(spec: PlatformSpec): CopyBudget {
     giantHeadlinePx,
     lineSlots: Math.round(lineSlots * 10) / 10,
     maxHeadlineLines,
-    maxHeadlineCharsPerLine: charsPerLine(spec, headlinePx),
-    giantHeadlineChars: charsPerLine(spec, giantHeadlinePx),
+    maxHeadlineCharsPerLine: charsPerLine(spec, headlinePx, composition),
+    giantHeadlineChars: charsPerLine(spec, giantHeadlinePx, composition),
     maxSupportChars,
     supportLinesWithOneHeadlineLine,
     supportLinesWithMaxHeadline,
     extraRows,
     maxChips,
     maxTotalChars:
-      charsPerLine(spec, headlinePx) * maxHeadlineLines +
+      charsPerLine(spec, headlinePx, composition) * maxHeadlineLines +
       maxSupportChars * Math.max(1, supportLinesWithMaxHeadline),
   };
 }
@@ -335,7 +344,8 @@ const RICH_HEIGHT_FILL = 0.92;
 
 export function richContractSizes(
   spec: PlatformSpec,
-  content: Record<string, unknown>
+  content: Record<string, unknown>,
+  composition: Composition = 'side'
 ): RichFitSizes {
   const budget = copyBudget(spec);
   const has = (key: string): number =>
@@ -368,7 +378,7 @@ export function richContractSizes(
   const effectiveRows = Math.max(1, columnRows + timelineRows + missionRows);
 
   const solved =
-    (budgetBoxCanvasPx(spec).height * RICH_HEIGHT_FILL) /
+    (budgetBoxCanvasPx(spec, composition).height * RICH_HEIGHT_FILL) /
     (effectiveRows * SMALL_LEADING);
   const emergencyFloor = budget.minTextPx * EMERGENCY_FLOOR_FRACTION;
   const smallPx = Math.round(
@@ -402,6 +412,7 @@ export function richContractSizes(
 export const PLACEMENT_TOLERANCE_RULE: string[] = [
   'THE TEXT BOX IS THE TARGET, AND IT IS ALREADY SMALLER THAN THE BAND ON PURPOSE: lay the whole text cluster out to fill the TEXT BOX stated in the placement block — its full width for the longest line, its height for the stack — and no more. The strip of band around that box is deliberate margin that absorbs placement error; a cluster that reaches the band edge itself is cut on a phone in most generations, and a cluster far smaller than the box wastes the type size it was budgeted.',
   'Earn that margin from layout, never from type: keep every line at or above the sizes above and win the room with side-by-side columns, inline joins (a label row beside a button on one baseline) and tight but readable leading. Shrinking type below the floor to make the cluster safe trades a clipped cover for an unreadable one.',
+  'A filled CTA pill, label box or bar counts as ink out to its OUTER EDGE, not just its text: the whole shape sits inside the text box. Filled shapes set on the last row are what keep landing on the phone cut line.',
 ];
 
 export function copyBudgetRule(
@@ -414,11 +425,12 @@ export function copyBudgetRule(
    * to be set BIGGER, not tell the model a row it can see is forbidden — a
    * self-contradicting brief is worse than no rule at all.
    */
-  contractHasExtraRows = false
+  contractHasExtraRows = false,
+  composition: Composition = 'side'
 ): string[] {
-  const budget = copyBudget(spec);
+  const budget = copyBudget(spec, composition);
   const minPct = pct(budget.minTextPx, spec.canvas.height);
-  const fitted = content ? fittedSizes(spec, content) : undefined;
+  const fitted = content ? fittedSizes(spec, content, composition) : undefined;
   const headPct = pct(budget.headlinePx, spec.canvas.height);
   /* A locked rich contract gets sizes SOLVED for its own density instead of
      the floor-clamped standard sizes. Handing the model the standard floor
@@ -426,7 +438,7 @@ export function copyBudgetRule(
      that cannot all hold — and the model resolves that by breaking the band,
      which is the one constraint QA can never forgive. */
   if (contractHasExtraRows && content) {
-    const rich = richContractSizes(spec, content);
+    const rich = richContractSizes(spec, content, composition);
     const richSmallPct = pct(rich.smallPx, spec.canvas.height);
     const richHeadPct = pct(rich.headlinePx, spec.canvas.height);
     return [
@@ -575,13 +587,44 @@ export function checkContentFits(
  *
  * Every number is derived from `spec`, never written down twice.
  */
+/**
+ * How copy and subject share the stage.
+ *   side  — one text column on the left, the subject box on the right (default).
+ *   split — the subject box centred, a text column on EACH side; copy is
+ *           divided between them. For client canons that lock "person
+ *           centred" (XANARIO). The model follows the guide picture, so this
+ *           has to be drawn, not merely requested in prose.
+ */
+export type Composition = 'side' | 'side-right' | 'centre' | 'split';
+/** What a config may say: a concrete mode, or `random` resolved once per build. */
+export type CompositionSetting = Composition | 'random';
+export const COMPOSITIONS: readonly Composition[] = ['side', 'side-right', 'centre', 'split'];
+
+/**
+ * Resolve `random` to a concrete mode, deterministically from a seed. The
+ * seed is logged by the build so any take can be reproduced by pinning
+ * `ai.seed`; without a seed the caller supplies fresh entropy.
+ */
+export function resolveComposition(setting: CompositionSetting, seed: string): Composition {
+  if (setting !== 'random') return setting;
+  let h = 2166136261;
+  for (const ch of seed) {
+    h ^= ch.codePointAt(0) ?? 0;
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return COMPOSITIONS[h % COMPOSITIONS.length] ?? 'side';
+}
+
 export interface PlacementBoxes {
+  composition: Composition;
   /** Shared padded stage that must contain text and the essential subject. */
   stage: { left: number; right: number; top: number; bottom: number };
-  /** Padded content box — every glyph lives here. */
+  /** Landing text box — every glyph lives here (the LEFT column when split). */
   text: { left: number; right: number; top: number; bottom: number };
-  /** Where the whole head or the whole product silhouette must sit. */
-  subject: { left: number; right: number; top: number; bottom: number };
+  /** The RIGHT text column, present only for `split`. */
+  textRight?: { left: number; right: number; top: number; bottom: number };
+  /** Where the whole head or the whole product silhouette must sit. Absent for `centre`: nothing essential lives inside the band. */
+  subject?: { left: number; right: number; top: number; bottom: number };
   /** Head centre target, as a share of image height. */
   headCentre: { from: number; to: number };
   /** Tallest a head may be, as a share of image height. */
@@ -617,6 +660,12 @@ const STAGE_INSET_BOTTOM = 0.025;
 const TEXT_STAGE_RIGHT = 0.66;
 const SUBJECT_STAGE_LEFT = 0.68;
 const SUBJECT_STAGE_RIGHT = 0.88;
+/* split: a centred head box 20% of the stage wide (~250px on 2560 — a whole
+   head with margin) and two equal text columns of 37% with a gutter. */
+const SPLIT_TEXT_LEFT_RIGHT = 0.37;
+const SPLIT_SUBJECT_LEFT = 0.4;
+const SPLIT_SUBJECT_RIGHT = 0.6;
+const SPLIT_TEXT_RIGHT_LEFT = 0.63;
 /* The vertical subject box must be able to hold a whole head. 0.12/0.72 of a
    200px stage was a 120px box on a 1440 canvas — no head fits it, so every
    take ignored it. A head is capped separately by headMaxHeight. */
@@ -625,7 +674,10 @@ const SUBJECT_STAGE_BOTTOM = 0.94;
 /** From the safe-zone contract: a head is at most a quarter of the canvas. */
 const HEAD_MAX_HEIGHT = 0.25;
 
-export function placementBoxes(spec: PlatformSpec): PlacementBoxes {
+export function placementBoxes(
+  spec: PlatformSpec,
+  composition: Composition = 'side'
+): PlacementBoxes {
   const plan = planGenerationFrame(spec);
   const frame = plan.frame;
   const contentBox = plan.contentBox;
@@ -657,28 +709,54 @@ export function placementBoxes(spec: PlatformSpec): PlacementBoxes {
   };
   const stageWidth = stage.right - stage.left;
   const stageHeight = stage.bottom - stage.top;
-  const textRight = stage.left + stageWidth * TEXT_STAGE_RIGHT;
-  const subjectLeft = stage.left + stageWidth * SUBJECT_STAGE_LEFT;
-  const subjectRight = stage.left + stageWidth * SUBJECT_STAGE_RIGHT;
+  const split = composition === 'split';
+  const mirrored = composition === 'side-right';
+  const centre = composition === 'centre';
+  /* side: text column left, subject right. side-right is the exact mirror.
+     centre: one column across the whole stage and no subject box at all. */
+  const textLeft = mirrored ? stage.left + stageWidth * (1 - TEXT_STAGE_RIGHT) : stage.left;
+  const textRight = centre
+    ? stage.right
+    : mirrored
+      ? stage.right
+      : stage.left + stageWidth * (split ? SPLIT_TEXT_LEFT_RIGHT : TEXT_STAGE_RIGHT);
+  const subjectLeft = stage.left + stageWidth * (split ? SPLIT_SUBJECT_LEFT : mirrored ? 1 - SUBJECT_STAGE_RIGHT : SUBJECT_STAGE_LEFT);
+  const subjectRight = stage.left + stageWidth * (split ? SPLIT_SUBJECT_RIGHT : mirrored ? 1 - SUBJECT_STAGE_LEFT : SUBJECT_STAGE_RIGHT);
+  const rightColumnLeft = stage.left + stageWidth * SPLIT_TEXT_RIGHT_LEFT;
   const subjectTop = stage.top + stageHeight * SUBJECT_STAGE_TOP;
   const subjectBottom = stage.top + stageHeight * SUBJECT_STAGE_BOTTOM;
   return {
+    composition,
     stage,
     text: {
-      left: stage.left,
+      left: roundPct(textLeft),
       right: roundPct(textRight),
       top: stage.top,
       bottom: stage.bottom,
     },
+    ...(split
+      ? {
+          textRight: {
+            left: roundPct(rightColumnLeft),
+            right: stage.right,
+            top: stage.top,
+            bottom: stage.bottom,
+          },
+        }
+      : {}),
     /* Essential subjects must be inside BOTH what the phone shows AND the
        padded content rectangle — the intersection, not either one alone. The
        extra inset gives stochastic placement error somewhere safe to land. */
-    subject: {
-      left: roundPct(subjectLeft),
-      right: roundPct(subjectRight),
-      top: roundPct(subjectTop),
-      bottom: roundPct(subjectBottom),
-    },
+    ...(centre
+      ? {}
+      : {
+          subject: {
+            left: roundPct(subjectLeft),
+            right: roundPct(subjectRight),
+            top: roundPct(subjectTop),
+            bottom: roundPct(subjectBottom),
+          },
+        }),
     headCentre: { from: 45, to: 55 },
     headMaxHeight: Math.min(
       HEAD_MAX_HEIGHT * 100,
@@ -691,8 +769,13 @@ export function placementBoxes(spec: PlatformSpec): PlacementBoxes {
  * The placement block, written for the image model and placed near the TOP of
  * the brief rather than buried in it.
  */
-export function placementRule(spec: PlatformSpec): string[] {
-  const box = placementBoxes(spec);
+export function placementRule(spec: PlatformSpec, composition: Composition = 'side'): string[] {
+  const box = placementBoxes(spec, composition);
+  const split = composition === 'split' && box.textRight !== undefined;
+  const right = box.textRight;
+  const subject = box.subject;
+  const mirrored = composition === 'side-right';
+  const centre = composition === 'centre';
   const budget = copyBudget(spec);
   const pctOfHeight = Math.round((budget.minTextPx / spec.canvas.height) * 1000) / 10;
   const keepClear = spec.keepClear.map((item) => {
@@ -706,8 +789,17 @@ export function placementRule(spec: PlatformSpec): string[] {
     'PLACEMENT — READ THIS BEFORE YOU COMPOSE ANYTHING. MEASURE IT AS PERCENTAGES OF THE IMAGE YOU ACTUALLY PRODUCE:',
     'Whatever pixel size the image tool returns, these percentages hold. Do not convert them to remembered pixel rectangles; measure in from the edges of your own raster every time.',
     '',
-    '1. TEXT BOX — every glyph, every punctuation mark, every number, the CTA pill and its shadow must sit COMPLETELY inside:',
-    `   LEFT edge ${box.text.left}%   RIGHT edge ${box.text.right}%   TOP edge ${box.text.top}%   BOTTOM edge ${box.text.bottom}%  (of image width / height)`,
+    ...(split && right
+      ? [
+          '1. TEXT BOXES — there are TWO, one on each side of the subject. Every glyph, every punctuation mark, every number, the CTA pill and its shadow must sit COMPLETELY inside one of them:',
+          `   LEFT COLUMN: LEFT edge ${box.text.left}%   RIGHT edge ${box.text.right}%   TOP edge ${box.text.top}%   BOTTOM edge ${box.text.bottom}%  (of image width / height)`,
+          `   RIGHT COLUMN: LEFT edge ${right.left}%   RIGHT edge ${right.right}%   TOP edge ${right.top}%   BOTTOM edge ${right.bottom}%`,
+          '   Divide the copy between the two columns so their stacks are matched in height and baseline — the wordmark and its labels on one side, the stats and closing lines on the other. Nothing sits in the gap between a column and the subject box.',
+        ]
+      : [
+          '1. TEXT BOX — every glyph, every punctuation mark, every number, the CTA pill and its shadow must sit COMPLETELY inside:',
+          `   LEFT edge ${box.text.left}%   RIGHT edge ${box.text.right}%   TOP edge ${box.text.top}%   BOTTOM edge ${box.text.bottom}%  (of image width / height)`,
+        ]),
     `   Outside that box: background and atmosphere only. Not one stroke, not one shadow may cross those four lines.`,
     /* The one measurement never stated, and the one that kept failing. Type at
        the right size still fails if the rows are spread out: six correctly
@@ -718,15 +810,28 @@ export function placementRule(spec: PlatformSpec): string[] {
     `   Keep the lockup as ONE compact stack. Use one shared alignment edge and keep its full ink box between ${box.text.left}% and ${box.text.right}% of image width. It may be left-aligned or right-aligned to suit the subject, but it may not be split into two distant text islands.`,
     `   The smallest line on the banner must be at least ${pctOfHeight}% of the image HEIGHT. Set the type to that size FIRST, then fit the words — never shrink type to fit more words in.`,
     '',
-    '2. SUBJECT BOX — the ENTIRE head of any person (full skull, hairline, both ears, forehead, jaw, chin) or the ENTIRE silhouette of a hero product (top, body and base) must sit COMPLETELY inside:',
-    `   LEFT edge ${box.subject.left}%   RIGHT edge ${box.subject.right}%   TOP edge ${box.subject.top}%   BOTTOM edge ${box.subject.bottom}%`,
-    `   The centre of the head — the eye/nose line — must land between ${box.headCentre.from}% and ${box.headCentre.to}% of the image HEIGHT, i.e. the true vertical middle. The whole head must be no taller than ${box.headMaxHeight}% of image height.`,
-    `   For a product or abstract hero object, the complete object must be no taller than ${Math.round((box.subject.bottom - box.subject.top) * 10) / 10}% of image height. Render one compact floating object with no pedestal, plinth, stand, floor base or cast shadow counted as part of its silhouette.`,
-    '   Normal portrait framing puts the head in the upper third. That is WRONG here and is the most common way this brief fails. Move the whole person DOWN and make them SMALLER until the head sits in the middle with clear margin; shoulders and torso falling below the box are croppable and are meant to be lost.',
-    '   THE SHOT TYPE DECIDES THIS, NOT THE CROP: a full-length figure standing on a stage CANNOT put its head at the vertical middle — in a wide shot the head is always in the upper quarter, and no amount of nudging fixes that. Frame the person as a MEDIUM shot instead: waist-up or chest-up, camera at the eye level of the person themselves, so the head lands at the middle of the frame naturally. Wide establishing shots, full-body stage photography and low-angle hero angles all fail this box by construction.',
-    '',
-    '3. HOW THE TWO BOXES SHARE THE PICTURE — this is fixed, not optional:',
-    '   Use the exact wireframe in Image 1: one compact LEFT text stack and one smaller RIGHT hero. Do not mirror it, do not centre either group, and do not let either group use the other zone. The gap between the two boxes stays visibly empty.',
+    ...(subject
+      ? [
+        '2. SUBJECT BOX — the ENTIRE head of any person (full skull, hairline, both ears, forehead, jaw, chin) or the ENTIRE silhouette of a hero product (top, body and base) must sit COMPLETELY inside:',
+        `   LEFT edge ${subject.left}%   RIGHT edge ${subject.right}%   TOP edge ${subject.top}%   BOTTOM edge ${subject.bottom}%`,
+        `   The centre of the head — the eye/nose line — must land between ${box.headCentre.from}% and ${box.headCentre.to}% of the image HEIGHT, i.e. the true vertical middle. The whole head must be no taller than ${box.headMaxHeight}% of image height.`,
+        `   For a product or abstract hero object, the complete object must be no taller than ${Math.round((subject.bottom - subject.top) * 10) / 10}% of image height. Render one compact floating object with no pedestal, plinth, stand, floor base or cast shadow counted as part of its silhouette.`,
+        '   Normal portrait framing puts the head in the upper third. That is WRONG here and is the most common way this brief fails. Move the whole person DOWN and make them SMALLER until the head sits in the middle with clear margin; shoulders and torso falling below the box are croppable and are meant to be lost.',
+        '   THE SHOT TYPE DECIDES THIS, NOT THE CROP: a full-length figure standing on a stage CANNOT put its head at the vertical middle — in a wide shot the head is always in the upper quarter, and no amount of nudging fixes that. Frame the person as a MEDIUM shot instead: waist-up or chest-up, camera at the eye level of the person themselves, so the head lands at the middle of the frame naturally. Wide establishing shots, full-body stage photography and low-angle hero angles all fail this box by construction.',
+        '',
+        ]
+      : [
+          '2. NO SUBJECT INSIDE THE BAND — this composition has no subject box. No person, face, hand, product or hero object may sit inside the reserved band or touch its edges. Any hero is scenery placed ENTIRELY outside the band (above, below or beside it as croppable full-bleed background), never straddling a band edge.',
+          '',
+        ]),
+    centre ? '3. HOW THE BAND IS USED — this is fixed, not optional:' : '3. HOW THE TWO BOXES SHARE THE PICTURE — this is fixed, not optional:',
+    split
+      ? '   Use the exact wireframe in Image 1: the hero stands in the CENTRE box and the copy is split into the LEFT and RIGHT columns beside them. Neither column may cross into the centre box, and the hero may not lean into a column. The gaps between the columns and the centre box stay visibly empty.'
+      : centre
+        ? '   Use the exact wireframe in Image 1: ONE wide text box across the band and nothing else inside it. The lockup may be left-aligned, centred or right-aligned within that box, but it is one group; the picture carries the atmosphere from outside the band.'
+        : mirrored
+          ? '   Use the exact wireframe in Image 1: one compact RIGHT text stack and one smaller LEFT hero. Do not mirror it, do not centre either group, and do not let either group use the other zone. The gap between the two boxes stays visibly empty.'
+          : '   Use the exact wireframe in Image 1: one compact LEFT text stack and one smaller RIGHT hero. Do not mirror it, do not centre either group, and do not let either group use the other zone. The gap between the two boxes stays visibly empty.',
     '   Treat the lockup and hero as ONE combined group inside the padded stage. If either is too large, scale it down; never solve the collision by pushing the first character or the hero edge beyond its own box.',
     '   A person is either entirely inside the subject box with margin on all four sides, or entirely outside it as croppable full-bleed background. Straddling the boundary is an automatic fail.',
     ...(keepClear.length > 0
@@ -778,10 +883,11 @@ export interface FittedSizes {
  */
 export function fittedSizes(
   spec: PlatformSpec,
-  content: Record<string, unknown>
+  content: Record<string, unknown>,
+  composition: Composition = 'side'
 ): FittedSizes {
-  const budget = copyBudget(spec);
-  const { width: textBoxWidth, height: textBoxHeight } = budgetBoxCanvasPx(spec);
+  const budget = copyBudget(spec, composition);
+  const { width: textBoxWidth, height: textBoxHeight } = budgetBoxCanvasPx(spec, composition);
   const text = (value: unknown): string =>
     typeof value === 'string' ? value.trim() : '';
   const headline = text(content.headline);
@@ -804,7 +910,9 @@ export function fittedSizes(
   }
   const smalls = rows;
   const headlineUnits = Math.max(1, fullWidthLength(headline));
-  const smallLines = smalls.length;
+  /* Split: the small rows are shared between the two columns; the headline
+     column carries the headline plus the smaller half. */
+  const smallLines = composition === 'split' ? Math.ceil(smalls.length / 2) : smalls.length;
   const longestSmallUnits = Math.max(
     1,
     ...smalls.map((line) => fullWidthLength(line))

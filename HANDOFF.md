@@ -655,6 +655,88 @@ Session -e2 measured two things that were Phase 2's fault, both fixed in
 - `POSTER_IN_SAFE_ZONE`'s VERTICAL BUDGET now defers to the single landing
   TEXT BOX ("fill that box, never overrun it") instead of naming its own
   margin, so the brief has one landing target, not two.
+- `ai.composition: split` (Phase 1, session -e2, v20) gets a Phase 2 branch:
+  `SPLIT_COMPOSITION_RULE` is emitted after the archetype lines and the
+  SHAPE DISCIPLINE line becomes per-column, so the archetypes' side-based
+  furniture ("copy side / other side") cannot argue with a drawn centred
+  layout. `side` output is byte-identical to before.
+- Same night, for the user's "bigger type, poster-like variety" request:
+  Phase 1 (-e2) extends the enum to `side-right | centre | random` (+
+  `ai.seed`); Phase 2 gains `compositionRules()` for `side-right` and
+  `centre` and per-layout SHAPE DISCIPLINE, reads the RESOLVED value via a
+  new 4th argument `artDirectionRules(spec, banner, archetype?,
+  composition?)`, and `poster: none` also receives the composition line (a
+  locked canon still has to be laid out the way the guide draws it).
+  `poster: random` (schema + `pickArchetype`) draws uniformly among the
+  archetypes the family can hold. Verified on a scratch compile: each value
+  emits its own block, `random` never leaks into wording, 40 draws on
+  YouTube cover every eligible archetype.
+
+### 10d. Generation-load audit — what actually makes a job slow or weak (2026-08-29)
+
+Asked to "remove files that make generation long and low quality", measured
+first. Files on disk do not slow the image tool; three things do:
+
+| Driver | Measured | Action |
+|---|---|---|
+| Regeneration attempts | 0 clipped attempts → 230–408s; each clipped attempt +4–5 min (3 attempts ≈ 850s; a pair × 3 ≈ 2000s) | Fewer stacked rows / arrangement lever (§9); not a file |
+| Instruction load per job | brief 43 KB **+ AGENTS.md 29.6 KB** — Codex loads the repo's AGENTS.md as project instructions into every `codex exec` (default `project_doc_max_bytes` 32 KiB), so the image agent reads Studio QA rules, the multi-platform contract and "files to read before modifying". **Verified live:** a one-line read-only probe from the repo root answered `DOC_PRESENT: YouTube Banner Design System — Agent Contract` and cost ~23.7k tokens; the same probe with the flag answered `NO_PROJECT_DOC` | `-c project_doc_max_bytes=0` on image jobs in `fullbanner.ts` and `backend.ts` (contract line added to AGENTS.md); the brief on stdin is self-contained by design. Studio's text jobs (`studioLlm`) still load it — deliberate for now |
+| Harvest scan | `runCodex` walks every session dir under `~/.codex/generated_images` on every poll tick — 1927 dirs / 4.1 GB accumulated | Pruned entries older than 3 days → 506 dirs / 0.86 GB; harvest only takes files newer than `known` at job start |
+
+Deleted from `.cache/`: experiment dirs nothing in `src/`/`scripts/`
+references (`live-4k-safe-v6..v10`, `live-safezone-fix*`, `live-4k-quality`,
+`full-layered`, `verify-run`, `studio-shots`, `ai-fullbanner`,
+`ai-backgrounds`; ~105 MB) and six `full-raster` job dirs older than two
+days. Kept: `layered` (181 MB, a hit saves a generation), `headless-images`,
+`full-banner`, `verify-platforms`, all recent job dirs.
+
+NOT deleted, deliberately — user data, not scratch: `studio-requests/`
+(246 MB, 86 requests; result pages link into it), `out/` (121 MB),
+`mirai-skill/output*`, `rio/` (client pack + archived rounds, in active use
+by session -e2), `hospital-youtube/`.
+
+Still the biggest untouched lever: ~15 KB of the 43 KB brief states the same
+head/safe-zone geometry six ways (PLACEMENT, BALANCE INSIDE THE SAFE BOX,
+PERSON AND HEAD, HERO VERTICAL, WHOLE HEAD, MARGIN STRIPS, POSTER-IN-BOX).
+With §9a's single landing box proven, collapsing those into one numeric block
+is the next quality/time win — Phase 1 territory, needs a live test.
+
+### 10e. The hospital job — how the left-edge failure was found and closed (2026-08-29)
+
+A real user brief (〇〇病院 公式チャンネル, `hospital-youtube/`) ran five times
+tonight and is the cleanest record of the placement bug:
+
+| Take | dist | Copy | Lockup left edge | Result |
+|---|---|---|---|---|
+| Studio `mtdck6gt-c552cc` gen 1 | v18 | 4 rows, people in band | x=448 (17.5%) | gate FAIL, judge 28 |
+| Studio gen 2 (fix round) | v18 | 4 rows + invented CTA pill | x=468 (18.3%) | gate FAIL, judge 24 → stalled |
+| `banner-v2` CLI | v18 | 4 rows, people OUTSIDE band | x=476 (18.6%) | 3/3 attempts clipped |
+| `banner-v3` CLI | **v19** | **3 rows**, people outside | **x=664 (25.9%)** | **PASS** (attempt 3/4) |
+
+Four pre-v19 takes at 17.5–18.6% regardless of subject → the model was
+left-aligning to the GREEN safe box in the guide image (19.8%) minus its own
+noise, ignoring the numeric landing box (25.4%). Session -e2 redrew the guide
+(v19: landing box the only salient rectangle, green box a thin outline) and
+both v19 samples that night — XANARIO founder (x≈717) and this one (x=664) —
+landed inside the box. Vertical noise remains (take 3 needed three attempts:
+top 8.5% then 17.5% before a clean raster); three rows instead of four is
+what made the vertical budget comfortable (stack 599–843 in a 548–891 box).
+
+Delivered: `hospital-youtube/output-v3/hospital-youtube-v3.jpg` (+ QA crops).
+Open note: eyebrow measured 35px in the mobile crop (floor 47) — legible, but
+Studio's judge would likely flag 5b; the planner's 9-char headline ceiling
+and the 3-row lever are the levers if it must be re-run.
+
+Third v19 sample the same night — `mirai-gakushu-academy/banner.yaml`
+(e-learning academy, 3 rows, laptop with an abstract learning UI as the hero
+object inside the subject box, instructor outside the band): PASS on attempt
+1 of 4 in 391s, no borderline note. Lockup left x=610 (23.8%), rows 598–835
+inside 548–891, laptop fully inside its box. The three v19 left edges — 23.8 /
+25.9 / 28.0% — cluster around the landing box's 25.4% edge with the ±2% noise
+the guide fix predicted; every pre-v19 take sat at 17.5–19%. Type 34/72/32px:
+the 17-char support line was set at 32px instead of filling the column at
+47 — the "shrinks type" habit, note only. Delivered:
+`mirai-gakushu-academy/output/mirai-gakushu-academy.jpg`.
 
 ## 9. Placement tolerance, measured type, MIYAMA #02 (2026-08-28 evening)
 
@@ -767,3 +849,110 @@ archetype's "half the content box" out-shouted the Phase-1 sizes — so v6 sets
 two-line headline (63px fitted), support, CTA pill. The keyword row is out
 of the raster too: pill + 25 characters inline is 37 units ≈ 2000px at the
 47px floor, wider than the band. Rebuild + verify chained after round 8.
+
+Round 8 result: the arrangement lever works on founder — wordmark + role on
+one row, pills in a row, four stats in ONE row, timeline inside; top and left
+clean for the first time; only the mission line sat just below the band
+(bottom 37%). Universe (size nudge again) re-rolled to top 22 / bottom 26.
+Round 9 (v12): universe gets the arrangement lever (label boxes and catch
+boxes paired side by side, program line + slogan on one line, nine stacked
+rows → six); founder keeps its round-8 arrangement, moves the mission line
+inside under the timeline, −8%. Studio restarted on v18 (idle-checked).
+
+mirai v6 (poster: none, three rows, v18 dist): measured 69/66/26/8px — the
+two-line headline landed on the fitted target and the structure is right,
+but the lockup ran the full band height (pill bottom over the band on
+attempts 1 and 2 alike, i.e. systematic) with the support line starved at
+26px. v7 asks for the arithmetic trade: headline lines ~55px, small rows
+47px, lockup ~two-thirds of the band, centred. Queued behind XANARIO r9.
+
+Open lever (flagged by session -56's brief audit, Phase 1 territory): ~15 KB
+of the 43 KB brief states the same head/safe-zone geometry six ways
+(PLACEMENT, BALANCE INSIDE THE SAFE BOX, PERSON AND HEAD, HERO VERTICAL,
+WHOLE HEAD, MARGIN STRIPS, plus POSTER-IN-BOX). With one landing box now in
+code, consolidating those into one numeric block is the next real quality
+lever — needs a live test, not done tonight. Also from -56: `-c
+project_doc_max_bytes=0` on both Codex runners so AGENTS.md is no longer
+loaded into every image job (lands on the next rebuild; no revision bump —
+not prompt text).
+
+Round 9: founder kept the round-8 arrangement but left the mission line
+below the band for the fourth time (bottom 40%) and let the wordmark ride
+the top (16.9%); universe's pairing lever was applied to the stats too — the
+220 numeral vanished (copy defect) and both edges spilled. Round 10 (v13):
+universe back to the round-6 reference, pairing ONLY labels and catch boxes,
+stat blocks protected by name; founder told physically to move the timeline
+up and set the mission line as the last row inside, strip capped at
+three-quarters of the band, row gaps closed. Rejects in rio/final/round9/.
+
+v19 (guide saliency, measured by session -56): three live samples landed
+the lockup's left edge at 17.5-19% of width — the guide image's filled green
+safe box (19.8%) minus noise — not at the numeric landing box (25%). The
+model aligns to the most salient rectangle in Image 1; numbers lose to the
+picture. The old guide also drew its CTA placeholder bar BELOW the text box
+(fixed offsets on a 298px box) — a picture of a pill on the cut line.
+`ensureSafeGuide()` now fills only the landing text box (pale, dark stroke)
+and the subject box (lavender); the safe box is a thin outline; placeholder
+bars scale with the box; legend and the Image-1 brief line say so; guide
+file bumped to v7. PLACEMENT_TOLERANCE_RULE adds: a filled pill/box counts
+as ink to its outer edge. Lands on the chained rebuild; XANARIO round 10 is
+the first live test.
+
+mirai v7 PASSED (attempt 4, nothing on any boundary): two-line MIYAMA
+headline 48/47px, support 21px, pill; everything inside the band with
+margin. The support line stayed under the floor for a measured reason: two
+lines of a 16-character headline plus floor-sized smalls need ~350px in the
+279px landing box, and the model holds a ~2:1 hierarchy, so it trades
+small-rank size for fit every time. Floor-legal smalls with THIS headline
+would need a one-line 59px headline (1.25:1) the model does not render.
+Deliverables packaged in mirai-skill/FINAL/ (v1 dark stage, v7 MIYAMA
+editorial, each with mobile crop). Lesson for the planner: on a YouTube band
+with a person beside the copy, headlines of ≤9 characters are what keep the
+small ranks at the floor.
+
+Round 10 (v13, first run on the v19 guide): FOUNDER PASSED the measured gate
+— first XANARIO pass in ten rounds — every locked line inside the band,
+lockup left edge at 28% (inside the 25.4% landing box; 17.5-19% on every
+pre-v19 take). Universe failed and dropped the program line. Founder's one
+contract miss: the client lock says "person centered" and he is at ~70%,
+because the guide draws text-left/subject-right and the model follows the
+picture. v20: `ai.composition: side | split` (schema, copyfit
+placementBoxes/textRight, per-column budget and fit, placement block with
+two columns, guide with two pale boxes and a centred lavender box; default
+side). Round 11 (v14) runs both options with `composition: split`;
+session -56 is adding matching `split` branches to Phase 2. Founder r10 is
+kept as a candidate in rio/final/FINAL-candidates/.
+
+v19 confirmed on three independent samples (session -56's hospital and
+academy takes plus XANARIO founder r10): lockup left edge at 23.8 / 25.9 /
+28.0% of width — clustered on the 25.4% landing edge with ±2% noise —
+versus 17.5-19% on every pre-v19 take. Operational note: the scripted
+"Studio/CLI idle" gate used for dist rebuilds had a PowerShell 5.1 bug —
+with exactly one matching process Where-Object returns a scalar and
+`.Count` is $null, so one running build read as zero; one rebuild happened
+under a live CLI take (harmless: static imports were pinned). Fixed with
+`@(...)` in scratchpad/studio-idle.ps1; anyone scripting this check must
+force array semantics.
+
+v21: composition modes. `ai.composition` is now `side | side-right | centre |
+split | random` (+ `ai.seed`). `side-right` mirrors the boxes; `centre` is
+one column across the whole stage with NO subject box (the hero is scenery
+outside the band — the route to genuinely bigger type: a 10-character
+headline can reach ~140px there against ~83px in a side column); `random`
+resolves once per build in build.ts from `ai.seed ?? randomUUID()`, is
+logged (`composition: random → X (seed …)`), stamped into the brief
+(`COMPOSITION MODE: X`), threaded into the guide filename, the cache key
+and `FullBannerResult.composition`; the prompt builder hands Phase 2 a
+banner whose `ai.composition` is already concrete. `PlacementBoxes.subject`
+is optional now (absent for centre) — guard reads. Session -56 owns the
+matching Phase 2 wording branches and `poster: random`. Typechecks; rebuild
+chained idle-gated behind XANARIO round 11.
+
+Round 11 (v14, composition: split, first run of the drawn split guide): the
+man stands at exactly 50% in BOTH takes with the copy split around him —
+the client's canon layout, first time in eleven rounds; drawn composition
+works. Containment failed: both columns spread outward past the band's
+edges (pills left, stats/mission right, sub-line bar below); universe also
+drew a 44%-tall head. Round 12 (v15): founder only, split, reference r11,
+two-thirds scale, columns inside their boxes, mission wrapped in-column,
+stats 2x2. Founder r10 (side, passed) remains the fallback candidate.

@@ -16,7 +16,8 @@ import { generateLayeredBanner } from './ai/layeredbanner.js';
 import { composeBackgroundPrompt } from './ai/prompt.js';
 import { CANVAS, CONTENT_BOX } from './core/canvas.js';
 import { resolvePlatform, type PlatformSpec } from './core/platforms.js';
-import { fittedSizes, placementBoxes } from './core/copyfit.js';
+import { fittedSizes, placementBoxes, resolveComposition } from './core/copyfit.js';
+import { randomUUID } from 'node:crypto';
 import {
   checkCropBoundaryInk,
   measureCropTypeSizes,
@@ -183,7 +184,14 @@ async function buildFullBanner(
      The brief carries the same number, but a warning in the build log is what a
      CLI operator actually reads — and the answer is to join or cut rows before
      spending a generation, never to let the type shrink. */
-  const fit = fittedSizes(spec, banner.content as unknown as Record<string, unknown>);
+  /* `random` is decided ONCE per build and logged with its seed, so the
+     attempts share one wireframe and the take is reproducible. */
+  const seed = banner.ai.seed ?? randomUUID();
+  const composition = resolveComposition(banner.ai.composition, seed);
+  if (banner.ai.composition === 'random') {
+    warnings.push(`composition: random → ${composition} (seed ${seed}; pin ai.seed to reproduce)`);
+  }
+  const fit = fittedSizes(spec, banner.content as unknown as Record<string, unknown>, composition);
   if (fit.overBudget) {
     warnings.push(
       `copy: at the legibility floor this contract stacks about ${fit.overBudgetPct}% taller than the landing text box — expect the model to shrink type or spill the band; set two small rows on one baseline or cut a row.`
@@ -240,7 +248,7 @@ async function buildFullBanner(
         }
       : banner;
     try {
-      generated = await generateFullBanner({ banner: attemptBanner, palette });
+      generated = await generateFullBanner({ banner: attemptBanner, palette, composition });
     } catch (error) {
       const detail = resolutionFailure(error);
       if (!detail || attempt >= attempts) throw error;
@@ -275,7 +283,7 @@ async function buildFullBanner(
       break;
     }
     if (attempt < attempts) {
-      const boxes = placementBoxes(spec);
+      const boxes = placementBoxes(spec, composition);
       const failed = safeZone.readings
         .filter((r) => r.fraction >= 0.035)
         .map((r) => `${r.edge} ${(r.fraction * 100).toFixed(1)}%`)
@@ -284,7 +292,9 @@ async function buildFullBanner(
         `【前回の生成の実測結果 — 必ず直すこと】`,
         `前回の画像では、スマートフォンの切り取り線の上に文字、CTA、人物、商品、または高コントラストの主役モチーフが乗っていました（${failed}）。実機ではその要素が欠けます。`,
         `文字組み全体のインクは、画像幅の${boxes.text.left}%から${boxes.text.right}%、画像高さの${boxes.text.top}%から${boxes.text.bottom}%の内側へ移動してください。`,
-        `人物の頭全体、商品の全シルエット、主役モチーフの台座を含む全体は、画像幅の${boxes.subject.left}%から${boxes.subject.right}%、画像高さの${boxes.subject.top}%から${boxes.subject.bottom}%の内側へ縮小して移動してください。外側に置く場合は切り取り線から完全に離し、境界をまたがせないでください。`,
+        boxes.subject
+          ? `人物の頭全体、商品の全シルエット、主役モチーフの台座を含む全体は、画像幅の${boxes.subject.left}%から${boxes.subject.right}%、画像高さの${boxes.subject.top}%から${boxes.subject.bottom}%の内側へ縮小して移動してください。外側に置く場合は切り取り線から完全に離し、境界をまたがせないでください。`
+          : '人物の頭全体、商品の全シルエット、主役モチーフは、予約された帯の完全に外側（切り取られる背景）に置き、帯の縁をまたがせないでください。この構図では帯の内側は文字組みだけです。',
         `契約済みの文字列は一字も変更・削除せず、指定済みの文字サイズを保ったまま、行間と配置を詰めて文字組み全体を枠の内側に収めてください。`,
       ].join('\n');
       warnings.push(

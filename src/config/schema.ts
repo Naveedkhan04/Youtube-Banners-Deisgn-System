@@ -174,9 +174,30 @@ export const AiSchema = z.object({
    * path and its compositor. They can coexist because a banner only ever runs
    * one mode.
    */
-  poster: z.enum(['auto', 'none', ...POSTER_ARCHETYPE_KEYS]).default('auto'),
+  /**
+   * `random` draws one archetype the platform can hold, fresh on every build
+   * (Math.random — deliberately not seeded from the inputs, so two builds of
+   * the same brief differ). The chosen archetype is printed in the brief
+   * (`POSTER ARCHETYPE — …`), so `ybds prompt` and the job log record it.
+   * Pair it with `cache: false`; a cache hit would return a raster made
+   * under a different draw.
+   */
+  poster: z.enum(['auto', 'none', 'random', ...POSTER_ARCHETYPE_KEYS]).default('auto'),
   /** GPT Image 2 inspection/edit rounds for copy or safe-area defects. */
   repair: z.number().int().min(0).max(3).default(2),
+  /**
+   * How copy and subject share the band in full mode. `side` (default) is
+   * one text column left of the subject; `split` centres the subject and
+   * puts a text column on each side — for canons that lock "person
+   * centred". It is drawn into the guide image and stated in the placement
+   * block, because the model follows the picture, not a prose request.
+   */
+  composition: z.enum(['side', 'side-right', 'centre', 'split', 'random']).default('side'),
+  /**
+   * Seed for `composition: random` (and any future per-build choice). Every
+   * build logs the seed it used, so pinning this reproduces a take.
+   */
+  seed: z.string().optional(),
 });
 
 export const QaSchema = z.object({

@@ -1,0 +1,88 @@
+# Japanese hospital YouTube channel banner.
+# One complete GPT Image 2 raster: scene, people, layout and every character.
+
+name: hospital-youtube
+platform: youtube
+palette: editorial
+
+content:
+  eyebrow: 〇〇病院 公式チャンネル
+  headline: 地域の皆さまに、安心できる医療を。
+  subheadline: 一人ひとりに寄り添い、わかりやすく丁寧な診療を大切にしています。
+  cta: 診療案内｜健康情報｜予防医療｜医療に関するお知らせ
+  meta:
+    - 皆さまの健やかな毎日を支えます
+
+assets: []
+
+ai:
+  backend: headless
+  mode: full
+  quality: high
+  cache: false
+  repair: 2
+  prompt: >
+    A premium YouTube channel banner for a community hospital in contemporary
+    Japan. Create a clean, calm, reassuring medical atmosphere that communicates
+    trust, safety, professional expertise, careful explanations and warm local
+    care. Use white as the dominant base with pale blue and gentle green accents.
+    Use a spotless modern Japanese hospital interior with soft daylight and
+    subtle depth of field. This is a TEXT-LED mobile composition: the centre
+    mobile-safe band contains the complete Japanese lockup over a quiet, evenly
+    lit wall and no person. Show one Japanese doctor and one Japanese nurse only
+    as small, secondary staff figures together in the far-right TV-only outer
+    background, wholly beyond 82% of raster width so the mobile crop does not
+    slice through them. They are supportive atmosphere, not the hero. The
+    photographic scene should feel human, authentic and refined, not staged
+    stock imagery. Avoid
+    futuristic technology, flashy graphics, excessive glow, neon, dramatic
+    spectacle, badge clutter, generic templates and cold corporate sterility.
+    The previous text-led composition was visually correct, but its first row
+    was cut at the top of the phone crop and its last row at the bottom. Preserve
+    this text-led concept but SCALE THE ENTIRE FIVE-ROW LOCKUP TO 80% of that
+    treatment in both width and height. Fit everything from the top of the
+    hospital-name row to the bottom of the final promise strictly between 42%
+    and 58% of raster height, with tight consistent leading and no large gaps.
+    Keep the whole lockup horizontally between 27% and 70% of raster width.
+    In the last crop the hospital-name row touched the TOP phone boundary while
+    the final promise still had room below. Move the ENTIRE five-row lockup DOWN
+    by 3% of raster height without changing its internal order or wording.
+    Also keep all four mobile-crop boundary lines visually blank: a continuous
+    matte off-white wall with no foliage, plant, window frame, doorway, lamp,
+    highlight, shadow edge, person, clothing, glyph or graphic crossing any of
+    those lines. Put plants and architectural edges only far outside the mobile
+    crop. The boundary must read as smooth low-contrast wall on all four sides.
+    The last version had all copy visibly inside, but its near-white wall still
+    produced a bright tonal step on the left phone boundary. Keep the same
+    centred composition and exact sizing, but make the entire centre phone band
+    a smooth, photographic, LOW-SATURATION MEDIUM-LIGHT BLUE-GREY wall (roughly
+    #A8BABC in value), including a generous area beyond every phone boundary.
+    It must not be near-white, vivid, striped or framed, and must have no sudden
+    light-to-dark step within that wall. Fade it naturally into the white-dominant
+    outer hospital scene well away from the crop boundaries; no visible panel.
+    MEASURED FINAL TEXT FIT: the last raster's dark ink occupied y=30 through
+    y=416 inside the 423px phone crop, but the padded content box is y=40 through
+    y=382. Keep the same readable type sizes and the same blue-grey wall, but
+    remove the oversized vertical gaps. Stack the five rows as one compact unit:
+    each of the four gaps between adjacent rows must be no more than 0.8% of the
+    full raster height, with tight corporate-banner leading. The topmost ink
+    must be below 40% of full raster height and the bottommost ink above 60%.
+    Target the complete visible ink bbox between 41% and 59% of raster height.
+    Do not spread the rows out again; compact spacing is the only change.
+    This is a deliberate correction after rejected crops: previous versions put
+    the text at about 10% of canvas width and cut it off on phones. Start every
+    text row at 27% of the full raster width, never earlier, and keep the final
+    glyph before 70% of the raster width. Centre the full five-row type lockup
+    optically in the raster and preserve strong phone legibility. The hospital channel name
+    is a SMALL eyebrow, not the headline; make 「地域の皆さまに、安心できる医療を。」
+    the largest and boldest line. Keep all five contractual strings visible once.
+    No face, hair, hand, shoulder or clothing may enter the centre mobile crop.
+    No person or glyph may touch any safe-box boundary.
+
+export:
+  format: jpg
+  quality: 98
+
+qa:
+  overlay: true
+  crops: true

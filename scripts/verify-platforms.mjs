@@ -305,6 +305,37 @@ for (const spec of Object.values(PLATFORMS)) {
       fail(`${spec.id}/${label}: reference matching emitted with no background asset`);
     }
   }
+
+  /* `ai.composition: split` (Phase 1 draws a centred subject with a text
+     column each side) must flip Phase 2's wording from "one side" to
+     "two columns" — and `side` must stay exactly as it was. */
+  const splitBanner = BannerSchema.parse({
+    platform: spec.id,
+    content: { headline: 'ひらめきを、すぐ形に。', cta: '毎週金曜更新' },
+    ai: { composition: 'split', prompt: 'Deep indigo night, one bold geometric idea.' },
+  });
+  const splitPrompt = previewGenerationPrompt({ banner: splitBanner, palette: PALETTES.midnight });
+  const sidePrompt = previewGenerationPrompt({ banner: plain, palette: PALETTES.midnight });
+  if (!splitPrompt.includes('SPLIT COMPOSITION')) fail(`${spec.id}: composition=split did not emit the Phase 2 split block`);
+  if (!/SHAPE DISCIPLINE[^\n]*subject at its centre/.test(splitPrompt)) fail(`${spec.id}: composition=split kept the side-based shape discipline`);
+  if (sidePrompt.includes('SPLIT COMPOSITION')) fail(`${spec.id}: composition=side emitted the split block`);
+
+  /* The other drawn layouts must each get their own Phase 2 wording, and
+     none of them may leak into another's brief. */
+  for (const [mode, marker, shapeRe] of [
+    ['side-right', 'SIDE-RIGHT COMPOSITION', /SHAPE DISCIPLINE/],
+    ['centre', 'CENTRE COMPOSITION', /SHAPE DISCIPLINE[^\n]*owns its full width/],
+  ]) {
+    const banner = BannerSchema.parse({
+      platform: spec.id,
+      content: { headline: 'ひらめきを、すぐ形に。', cta: '毎週金曜更新' },
+      ai: { composition: mode, prompt: 'Deep indigo night, one bold geometric idea.' },
+    });
+    const prompt = previewGenerationPrompt({ banner, palette: PALETTES.midnight });
+    if (!prompt.includes(marker)) fail(`${spec.id}: composition=${mode} did not emit its Phase 2 block`);
+    if (!shapeRe.test(prompt)) fail(`${spec.id}: composition=${mode} has the wrong shape discipline`);
+    if (prompt.includes('SPLIT COMPOSITION')) fail(`${spec.id}: composition=${mode} leaked the split block`);
+  }
 }
 
 console.log(

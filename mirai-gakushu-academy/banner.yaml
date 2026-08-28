@@ -1,0 +1,57 @@
+# 未来学習アカデミー — e-learning academy YouTube channel banner (2026-08-29, v19 dist).
+#
+#   npm.cmd run ybds -- build mirai-gakushu-academy/banner.yaml --qa -o mirai-gakushu-academy/output
+#
+# Same recipe that passed the hospital job on v19 (HANDOFF §10e): three rows,
+# four attempts with the boundary measurement fed back, giant-type, the hero
+# object (a laptop with an abstract learning screen) inside its own box, the
+# instructor outside the band as croppable scenery. The user's keyword row and
+# the 22-char support line cannot be set at legal size in a 4.3:1 band; they
+# belong in the channel's About text.
+
+name: mirai-gakushu-academy
+platform: youtube
+palette: circuit
+
+content:
+  eyebrow: 未来学習アカデミー
+  headline: 学びを、未来の力に。
+  subheadline: いつでも、どこでも、自分のペースで。
+
+assets: []
+
+ai:
+  backend: headless
+  mode: full
+  quality: high
+  cache: false
+  repair: 3
+  poster: giant-type
+  prompt: >
+    オンライン学習・スキル習得をテーマにしたEラーニングアカデミーの公式YouTube
+    チャンネルバナー。目的は認知、狙う感情は「ここで学びたい」という前向きな信頼と成長、
+    唯一の主役は見出し。白を基調にした明るく現代的な学習空間（白い壁、明るい木の
+    デスク、やわらかな窓光、整った本棚）に、明るいネイビーの落ち着いた面を1か所、
+    ブルーバイオレットを唯一のアクセントとしてごく控えめに効かせる。文字が入る枠の
+    左側にcontentの3行を左揃えのコンパクトな塊として組み、枠の右側の被写体ボックスには
+    ノートパソコン1台を主役の物体として小さめに、天板から底面まで完全にボックスの
+    内側に収めて置く。画面には学習コースの抽象化されたUI（色面・バー・カード形状・
+    進捗リング）だけを描き、読める文字・数字・英字・ロゴは一切描かない。日本人の
+    講師は画面幅の85%より右の外側領域に、小さく浅い被写界深度でぼかした背景の点景と
+    して自然に配置し、主役にしない。植物や家具などの暗い被写体は枠の境界線に置かない。
+    文字の背後は明るく滑らかな壁面で、境界や矩形の見えない自然な光のグラデーションだけで
+    読みやすさを確保する。見出しでは「未来の力」だけを唯一の強調語とし、ブルーバイオレットの
+    細い下線をその語の下にだけ引く。3行はボタンやピルや塗り面にせず、プレーンに組む。
+    contentの3行を正確な日本語で一度ずつ描き、それ以外の文字・サイン・ロゴ・数字・
+    英字・記号・矢印・バッジ・カード・付箋・グラフを一切追加しない。避けたい雰囲気：
+    未来的で派手なテクノロジー表現、ネオン、ホログラム、回路模様、浮遊するアイコンの
+    コラージュ、素材写真らしい構図、AI広告サンプルのような高密度、レンズフレア、
+    キラキラ、放射状の光、ベベル、過剰な発光、見切れ文字、作り物めいた笑顔。
+
+export:
+  format: jpg
+  quality: 98
+
+qa:
+  overlay: true
+  crops: true

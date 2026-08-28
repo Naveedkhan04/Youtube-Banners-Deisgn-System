@@ -1,0 +1,54 @@
+# 〇〇病院 公式チャンネル — YouTube banner, take 2 (2026-08-29).
+#
+#   npm.cmd run ybds -- build hospital-youtube/banner-v2.yaml --qa -o hospital-youtube/output-v2
+#
+# Studio request mtdck6gt-c552cc failed twice the same way: doctor+nurse on
+# the right, lockup on the left, and the lockup's left edge landed at
+# x=448–487 on 2560 — outside the 508px mobile-safe edge — while a filled
+# CTA pill sat on the bottom boundary. This take keeps the planner's four
+# contract lines verbatim and moves the people OUT of the band entirely
+# (full-bleed right, soft focus), the composition that passed on 2026-08-28.
+
+name: hospital-youtube-v2
+platform: youtube
+palette: editorial
+
+content:
+  eyebrow: 〇〇病院 公式チャンネル
+  headline: 安心できる医療を
+  subheadline: 一人ひとりに寄り添い、
+  cta: 健やかな毎日を支えます
+
+assets: []
+
+ai:
+  backend: headless
+  mode: full
+  quality: high
+  cache: false
+  repair: 2
+  poster: giant-type
+  prompt: >
+    地域に寄り添う日本の病院の公式YouTubeチャンネルバナー。目的は認知、狙う感情は
+    安心、唯一の主役は見出し。白を基調にした清潔で静かな院内空間（明るい待合ロビー、
+    白い壁、淡い木質、やさしい自然光）に、淡いブルーグリーンを空気感として1色だけ
+    ごく控えめに効かせる。これは文字が主役の TEXT-LED 構成である：中央の文字が入る枠の中には
+    日本語の文字組みだけを置き、人物は枠の中に入れない。日本人の医師と看護師は、画面
+    右端のテレビ表示のみの外側領域（画面幅の82%より右）に、小さめ・浅い被写界深度で
+    ぼかした背景の点景として自然な診療の所作で配置する。彼らは空気であり主役ではない。
+    文字の背後は明るく滑らかな壁面と穏やかな光で、境界や矩形が見えない自然な
+    グラデーションだけで読みやすさを確保する。見出しでは「安心」だけを唯一の強調語とし、
+    淡いブルーグリーンの細い下線をその語の下にだけ引く。CTA「健やかな毎日を支えます」は
+    ボタンやピルや塗り面にせず、同じ色のプレーンな一行として組む。contentの4行を正確な
+    日本語で一度ずつ描き、それ以外の文字・院内サイン・ロゴ・数字・英字・記号・矢印・
+    バッジ・カードを一切追加しない。避けたい雰囲気：押しの強いセール感、未来的な医療表現、
+    派手さ、冷たさ、素材写真らしい構図、AI広告サンプルのような高密度、レンズフレア、
+    キラキラ、放射状の光、ベベル、過剰な発光、ネオン、見切れ文字。
+
+export:
+  format: jpg
+  quality: 98
+
+qa:
+  overlay: true
+  crops: true

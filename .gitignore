@@ -12,3 +12,6 @@ Thumbs.db
 .tmp_inspect/
 studio-requests/
 output/
+# versioned takes (output-v2/, output-random/, out-*/) are rasters, not source
+output-*/
+out-*/
